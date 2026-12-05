@@ -116,8 +116,9 @@ offline to a project file. A `.vproj` file is the `Timeline` serialized as JSON.
 
 ## Building
 
-GPUI is built with the `runtime_shaders` feature because the Metal offline
-shader compiler is not installed on the development machine.
+GPUI shaders are precompiled at build time, which needs the Metal Toolchain
+(`xcodebuild -downloadComponent MetalToolchain`). Without it, enable GPUI's
+`runtime_shaders` feature in `crates/app/Cargo.toml` instead.
 `cargo run -p video-editor` starts the app. `cargo test --workspace` runs the
 tests.
 

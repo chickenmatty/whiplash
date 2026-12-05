@@ -8,7 +8,7 @@ name = "video-editor"
 path = "src/main.rs"
 
 [dependencies]
-gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+gpui = "0.2.2"
 timeline = { path = "../timeline" }
 media = { path = "../media" }
 image = "0.25"

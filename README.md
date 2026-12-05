@@ -11,8 +11,9 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) for the design and the API contracts.
 
 * Rust 1.85+ (edition 2024)
 * `ffmpeg` and `ffprobe` on `PATH`. Set `$FFMPEG`/`$FFPROBE` to override.
-* macOS. GPUI is built with `runtime_shaders`, so the Metal offline compiler
-  is not needed.
+* macOS with the Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`)
+  so GPUI can precompile its shaders. Without it, enable GPUI's `runtime_shaders`
+  feature in `crates/app/Cargo.toml`.
 
 ## Run
 
