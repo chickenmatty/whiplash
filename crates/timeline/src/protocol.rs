@@ -1,0 +1,106 @@
+//! Control protocol shared by the GUI's control socket and the `vectl` CLI.
+//!
+//! Transport: newline-delimited JSON. Each line is one [`Request`]; the
+//! server answers each with exactly one line containing a [`Response`].
+//!
+//! Default socket path: `$VIDEO_EDITOR_SOCKET` or `/tmp/video-editor.sock`.
+//!
+//! ```json
+//! {"req":"import","path":"/clips/a.mp4","track":1,"start":0}
+//! {"req":"edit","command":{"op":"separate_audio","clip":4}}
+//! {"req":"state"}
+//! ```
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::command::{Command, Outcome};
+use crate::model::{ClipId, TrackId};
+use crate::time::Frame;
+use crate::timeline::Timeline;
+
+pub const SOCKET_ENV: &str = "VIDEO_EDITOR_SOCKET";
+pub const DEFAULT_SOCKET: &str = "/tmp/video-editor.sock";
+
+pub fn socket_path() -> PathBuf {
+    std::env::var_os(SOCKET_ENV).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_SOCKET))
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "req", rename_all = "snake_case")]
+pub enum Request {
+    /// Apply an editing command (one undo step).
+    Edit { command: Command },
+    /// Probe a file, register it and (if `track` is given or `place` is true)
+    /// place it on the timeline. `track` defaults to the first track (a track
+    /// is created if none exist); `start` defaults to the end of that track.
+    Import {
+        path: PathBuf,
+        #[serde(default)]
+        track: Option<TrackId>,
+        #[serde(default)]
+        start: Option<Frame>,
+        #[serde(default = "yes")]
+        place: bool,
+    },
+    /// Return the full timeline document plus UI/playback state.
+    State,
+    Undo,
+    Redo,
+    /// Move the playhead (clamped to >= 0).
+    Seek { frame: Frame },
+    Play,
+    Pause,
+    /// Select clips in the UI (empty = clear).
+    Select { clips: Vec<ClipId> },
+    Save { path: PathBuf },
+    Load { path: PathBuf },
+    /// Set the timeline zoom in pixels per second.
+    Zoom { pixels_per_second: f64 },
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Live state that is not part of the document.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionState {
+    pub playhead: Frame,
+    pub playing: bool,
+    pub selected_clips: Vec<ClipId>,
+    pub selected_track: Option<TrackId>,
+    pub pixels_per_second: f64,
+    pub revision: u64,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Response {
+    Ok {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<Outcome>,
+    },
+    State {
+        timeline: Box<Timeline>,
+        session: SessionState,
+    },
+    Error {
+        message: String,
+    },
+}
+
+impl Response {
+    pub fn ok() -> Self {
+        Response::Ok { outcome: None }
+    }
+    pub fn outcome(o: Outcome) -> Self {
+        Response::Ok { outcome: Some(o) }
+    }
+    pub fn error(e: impl std::fmt::Display) -> Self {
+        Response::Error { message: e.to_string() }
+    }
+}
