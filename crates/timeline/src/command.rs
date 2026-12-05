@@ -148,7 +148,8 @@ pub struct Editor {
 const MAX_UNDO: usize = 200;
 
 impl Editor {
-    pub fn new(timeline: Timeline) -> Self {
+    pub fn new(mut timeline: Timeline) -> Self {
+        timeline.ensure_fresh_ids();
         Self { timeline, ..Default::default() }
     }
 
@@ -208,8 +209,9 @@ impl Editor {
 
     /// Replaces the whole document (e.g. after loading a file); clears
     /// history.
-    pub fn replace(&mut self, timeline: Timeline) -> EditResult<()> {
+    pub fn replace(&mut self, mut timeline: Timeline) -> EditResult<()> {
         timeline.validate()?;
+        timeline.ensure_fresh_ids();
         self.timeline = timeline;
         self.undo.clear();
         self.redo.clear();

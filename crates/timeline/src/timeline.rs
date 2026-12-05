@@ -57,6 +57,10 @@ pub struct Timeline {
     pub media: Vec<Media>,
     /// Index 0 is the top track (top-most compositing layer).
     pub tracks: Vec<Track>,
+    /// Next id to hand out. Optional in project files: missing or stale
+    /// values are repaired by [`Timeline::ensure_fresh_ids`] (called by
+    /// `Editor::new`/`replace`/`from_json`) so ids are never reused.
+    #[serde(default)]
     next_id: u64,
 }
 
@@ -69,6 +73,20 @@ impl Default for Timeline {
 impl Timeline {
     pub fn new(frame_rate: FrameRate, width: u32, height: u32) -> Self {
         Self { frame_rate, width, height, media: Vec::new(), tracks: Vec::new(), next_id: 1 }
+    }
+
+    /// Makes sure the id counter is past every media/track/clip id in the
+    /// document. Needed after deserializing a hand-written or stale project.
+    pub fn ensure_fresh_ids(&mut self) {
+        let max = self
+            .media
+            .iter()
+            .map(|m| m.id.0)
+            .chain(self.tracks.iter().map(|t| t.id.0))
+            .chain(self.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id.0)))
+            .max()
+            .unwrap_or(0);
+        self.next_id = self.next_id.max(max + 1).max(1);
     }
 
     fn alloc_id(&mut self) -> u64 {
@@ -351,10 +369,10 @@ impl Timeline {
         if new_dur < 1 {
             return Err(EditError::EmptyClip);
         }
-        if let Some(avail) = self.media_frames(c.media)? {
-            if c.source_in + new_dur > avail {
-                return Err(EditError::OutOfSource { available: avail - c.source_in });
-            }
+        if let Some(avail) = self.media_frames(c.media)?
+            && c.source_in + new_dur > avail
+        {
+            return Err(EditError::OutOfSource { available: avail - c.source_in });
         }
         if let Some(o) = self.find_overlap(ti, c.start, new_end, Some(clip)) {
             return Err(EditError::Overlap(o));
@@ -490,6 +508,21 @@ impl Timeline {
     /// Checks all structural invariants. Used by tests and after loading a
     /// project file.
     pub fn validate(&self) -> EditResult<()> {
+        if self.frame_rate.num == 0 || self.frame_rate.den == 0 {
+            return Err(EditError::Invalid("frame rate must be positive".into()));
+        }
+        fn unique<I: Iterator<Item = u64>>(what: &str, ids: I) -> EditResult<()> {
+            let mut seen = std::collections::HashSet::new();
+            for id in ids {
+                if !seen.insert(id) {
+                    return Err(EditError::Invalid(format!("duplicate {what} id {id}")));
+                }
+            }
+            Ok(())
+        }
+        unique("media", self.media.iter().map(|m| m.id.0))?;
+        unique("track", self.tracks.iter().map(|t| t.id.0))?;
+        unique("clip", self.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id.0)))?;
         for t in &self.tracks {
             for w in t.clips.windows(2) {
                 if w[1].start < w[0].end() {
@@ -503,10 +536,10 @@ impl Timeline {
                 if c.duration < 1 {
                     return Err(EditError::EmptyClip);
                 }
-                if let Some(avail) = self.media_frames(c.media)? {
-                    if c.source_in < 0 || c.source_in + c.duration > avail {
-                        return Err(EditError::OutOfSource { available: avail });
-                    }
+                if let Some(avail) = self.media_frames(c.media)?
+                    && (c.source_in < 0 || c.source_in + c.duration > avail)
+                {
+                    return Err(EditError::OutOfSource { available: avail });
                 }
             }
         }
