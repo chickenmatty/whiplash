@@ -38,6 +38,8 @@ pub const LANE_SELECTED: u32 = 0x232838;
 pub const PLAYHEAD: u32 = 0xff4d5e;
 pub const SNAP: u32 = 0xffd23f;
 pub const SELECTED_OUTLINE: u32 = 0xffffff;
+/// Fill of the "PROXY" badge on clips that play from a proxy.
+pub const PROXY_BADGE: u32 = 0xffcf6b;
 
 // Clip kinds
 pub const CLIP_VIDEO_LINKED: u32 = 0x2f6fdb;

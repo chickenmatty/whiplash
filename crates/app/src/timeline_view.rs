@@ -1432,8 +1432,7 @@ impl AppState {
             ClipKind::Audio => "A",
             ClipKind::Image => "IMG",
         };
-        let proxy_tag = if on_proxy && clip.kind == ClipKind::Video { "  ·  PROXY" } else { "" };
-        let label = format!("{}  ·  {}  ·  {}f{proxy_tag}", clip.name, kind, clip.duration);
+        let label = format!("{}  ·  {}  ·  {}f", clip.name, kind, clip.duration);
         s.text(
             lx,
             y + 2.5,
@@ -1441,6 +1440,20 @@ impl AppState {
             10.5,
             with_alpha(c(0xffffff), alpha.max(0.6)),
         );
+
+        // Proxy badge: an amber "PROXY" pill pinned to the top-right corner
+        // of the visible part of the clip, drawn over the label.
+        if on_proxy && clip.kind == ClipKind::Video {
+            const BADGE_W: f32 = 40.0;
+            let vx1 = x1.min(g.right());
+            if vx1 - vx0 >= BADGE_W + 8.0 {
+                let bx1 = vx1 - 4.0;
+                let by = y + 3.5;
+                let badge = rect(bx1 - BADGE_W, by, bx1, by + theme::CLIP_LABEL_H - 3.0);
+                s.rquad(badge, with_alpha(c(theme::PROXY_BADGE), alpha), 3.0, Some((ca(0x00000066), 1.0)));
+                s.text(bx1 - BADGE_W + 5.0, by - 0.5, "PROXY", 9.5, with_alpha(c(0x1b1600), alpha));
+            }
+        }
 
         // Outline.
         if selected {

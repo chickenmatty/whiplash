@@ -232,7 +232,7 @@ fn handle(
             Ok(()) => Response::ok(),
             Err(e) => Response::error(e),
         },
-        Request::GenerateProxies { size, media } => match state.start_proxy_job(size, media, cx) {
+        Request::GenerateProxies { size, media, force } => match state.start_proxy_job(size, media, force, cx) {
             Ok(n) => Response::outcome(timeline::Outcome::Count { count: n }),
             Err(e) => Response::error(e),
         },

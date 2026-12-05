@@ -34,7 +34,7 @@ vectl state --summary
 | Select | `{"req":"select","clips":[3,7]}` | `[]` clears the selection; unknown ids are an error. |
 | Save / Load | `{"req":"save","path":"/abs/p.vproj"}` | Use absolute paths: the app's working directory isn't yours. |
 | Zoom | `{"req":"zoom","pixels_per_second":240}` | Clamped to the valid range; `state` reports the value actually used. |
-| Generate proxies | `{"req":"generate_proxies","size":{"scale":0.5},"media":[1,4]}` | Starts a background job and returns `count` (files queued). `size` is `{"scale":f}` or `{"height":px}`; `media` defaults to every video. Progress is in `session.proxy_job`. Existing proxy files of the same size are reused. |
+| Generate proxies | `{"req":"generate_proxies","size":{"scale":0.5},"media":[1,4],"force":false}` | Returns `count`: files that will be encoded. `size` is `{"scale":f}` or `{"height":px}`; `media` defaults to every video. Videos that already have a working proxy (any size) are skipped, and proxy files already on disk at the target size are attached without encoding; `force: true` re-encodes them all. Encoding runs in the background; progress is in `session.proxy_job`. `count: 0` means there was nothing to encode. |
 | Cancel proxies | `{"req":"cancel_proxies"}` | Stops the job; finished proxies are kept. Error if no job is running. |
 
 ## Commands
@@ -93,7 +93,7 @@ In `add_clip`, `source_in` and `duration` are optional. In
 
 `SessionState` holds live state that isn't part of the document: `playhead`,
 `playing`, `selected_clips`, `selected_track`, `pixels_per_second`,
-`revision`, `can_undo`, `can_redo`, and `proxy_job` (`{done, total, current, progress}` while proxies are being generated).
+`revision`, `can_undo`, `can_redo`, and `proxy_job` while proxies are being generated: `{done, total, created, skipped, current, progress}`. `total` counts the files to encode, `created` those finished so far, `skipped` the videos that already had a proxy.
 
 ## Typical agent workflow
 

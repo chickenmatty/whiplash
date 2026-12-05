@@ -64,6 +64,10 @@ pub enum Request {
         size: ProxySize,
         #[serde(default)]
         media: Option<Vec<MediaId>>,
+        /// Re-encode videos that already have a proxy. By default they are
+        /// skipped.
+        #[serde(default)]
+        force: bool,
     },
     /// Stop a running proxy job (finished proxies are kept).
     CancelProxies,
@@ -92,9 +96,16 @@ pub struct SessionState {
 /// Progress of a background proxy job.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProxyJobStatus {
-    /// Files finished (or skipped) so far.
+    /// Files finished (created or failed) so far.
     pub done: usize,
+    /// Files this job encodes (videos that already had a proxy aren't counted).
     pub total: usize,
+    /// Proxies created so far by this job.
+    #[serde(default)]
+    pub created: usize,
+    /// Videos skipped because they already had a proxy.
+    #[serde(default)]
+    pub skipped: usize,
     /// File being encoded now.
     pub current: Option<String>,
     /// Progress of the current file, 0..=1.

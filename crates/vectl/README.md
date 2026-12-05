@@ -39,6 +39,7 @@ only when an argument needs it.
 # Proxies (live: background job, progress in `state`; offline: encodes now)
 vectl proxies --scale 0.5          # 3/4 = 0.75, 1/4 = 0.25
 vectl proxies --height 540 --media 1 4
+vectl proxies --scale 0.5 --force  # re-encode videos that already have one
 vectl proxies --cancel             # live only
 
 # Inspect

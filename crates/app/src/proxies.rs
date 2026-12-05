@@ -9,7 +9,10 @@
 //! * **Job.** Encoding runs on a plain thread (one file at a time, ffmpeg
 //!   itself is multi-threaded). Each finished file is attached with
 //!   `Command::SetMediaProxy`, so the document records it and it can be used
-//!   immediately. Proxies that already exist at the target size are reused.
+//!   immediately.
+//! * **Skipping.** By default a video that already has a working proxy (any
+//!   size) is skipped, and a proxy file already on disk at the target size
+//!   is attached without encoding. `force` re-encodes everything selected.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -88,43 +91,98 @@ struct Target {
     duration: f64,
 }
 
+/// What a "generate" request will do, computed up front.
+pub struct ProxyPlan {
+    /// Videos to encode.
+    encode: Vec<Target>,
+    /// Proxy files already on disk at the target size: attached, not encoded.
+    attach: Vec<(MediaId, Proxy)>,
+    /// Videos that already have a working proxy and are left alone.
+    pub skipped: usize,
+}
+
+impl ProxyPlan {
+    pub fn to_encode(&self) -> usize {
+        self.encode.len()
+    }
+    pub fn to_attach(&self) -> usize {
+        self.attach.len()
+    }
+}
+
+/// Per-video state shown in the dialog.
+#[derive(Clone, Debug, PartialEq)]
+enum PlanRow {
+    /// Already plays from a proxy of this size; skipped.
+    HasProxy(u32, u32),
+    /// The file exists on disk; it will be attached without encoding.
+    OnDisk,
+    /// Will be encoded (or re-encoded with `force`).
+    Encode { recreate: bool },
+}
+
 enum Msg {
     Started { index: usize, name: String },
     Progress(f64),
-    Done { media: MediaId, proxy: Proxy, reused: bool },
+    Done { media: MediaId, proxy: Proxy },
     Failed { name: String, error: String },
     Finished { cancelled: bool },
 }
 
 impl AppState {
-    fn proxy_targets(&self, size: ProxySize, only: Option<&[MediaId]>) -> Vec<Target> {
-        self.timeline()
+    fn plan_row(&self, m: &Media, size: ProxySize, force: bool) -> Option<PlanRow> {
+        let (w, h) = size.dimensions(m.info.width, m.info.height)?;
+        let existing = self.proxies.active(m);
+        Some(if force {
+            PlanRow::Encode { recreate: existing.is_some() || media::proxy_path(&m.info.path, w, h).is_file() }
+        } else if let Some(p) = existing {
+            PlanRow::HasProxy(p.width, p.height)
+        } else if media::proxy_path(&m.info.path, w, h).is_file() {
+            PlanRow::OnDisk
+        } else {
+            PlanRow::Encode { recreate: false }
+        })
+    }
+
+    pub fn proxy_plan(&self, size: ProxySize, only: Option<&[MediaId]>, force: bool) -> ProxyPlan {
+        let mut plan = ProxyPlan { encode: Vec::new(), attach: Vec::new(), skipped: 0 };
+        let videos = self
+            .timeline()
             .media
             .iter()
             .filter(|m| m.info.kind == MediaKind::Video)
-            .filter(|m| only.is_none_or(|ids| ids.contains(&m.id)))
-            .filter_map(|m| {
-                let (w, h) = size.dimensions(m.info.width, m.info.height)?;
-                Some(Target {
+            .filter(|m| only.is_none_or(|ids| ids.contains(&m.id)));
+        for m in videos {
+            let Some((w, h)) = size.dimensions(m.info.width, m.info.height) else { continue };
+            let dst = media::proxy_path(&m.info.path, w, h);
+            match self.plan_row(m, size, force) {
+                None => {}
+                Some(PlanRow::HasProxy(..)) => plan.skipped += 1,
+                Some(PlanRow::OnDisk) => plan.attach.push((m.id, Proxy { path: dst, width: w, height: h })),
+                Some(PlanRow::Encode { .. }) => plan.encode.push(Target {
                     media: m.id,
                     name: m.name.clone(),
                     src: m.info.path.clone(),
-                    dst: media::proxy_path(&m.info.path, w, h),
+                    dst,
                     width: w,
                     height: h,
                     alpha: m.info.has_alpha,
                     duration: m.info.duration_seconds.unwrap_or(0.0),
-                })
-            })
-            .collect()
+                }),
+            }
+        }
+        plan
     }
 
-    /// Starts encoding proxies in the background. Returns how many files
-    /// will be processed.
+    /// Generates proxies for the project's videos (or `only` these). Videos
+    /// that already have a proxy are skipped unless `force`; proxy files
+    /// already on disk are attached right away. The rest is encoded in the
+    /// background. Returns how many files will be encoded.
     pub fn start_proxy_job(
         &mut self,
         size: ProxySize,
         only: Option<Vec<MediaId>>,
+        force: bool,
         cx: &mut Context<Self>,
     ) -> Result<usize, String> {
         if self.proxy_job.is_some() {
@@ -141,11 +199,29 @@ impl AppState {
         if size.dimensions(1920, 1080).is_none() {
             return Err("invalid proxy size".into());
         }
-        let targets = self.proxy_targets(size, only.as_deref());
-        if targets.is_empty() {
+        self.proxies.invalidate();
+        let plan = self.proxy_plan(size, only.as_deref(), force);
+        let videos = plan.encode.len() + plan.attach.len() + plan.skipped;
+        if videos == 0 {
             return Err("there are no videos in the project".into());
         }
+        let attached = plan.attach.len();
+        for (media, proxy) in plan.attach {
+            let _ = self.apply(Command::SetMediaProxy { media, proxy: Some(proxy) }, cx);
+        }
+        let skipped = plan.skipped;
+        let targets = plan.encode;
         let total = targets.len();
+        if total == 0 {
+            let mut text = format!("All {videos} video{} already have proxies", if videos == 1 { "" } else { "s" });
+            if attached > 0 {
+                text += &format!(" ({attached} attached from disk)");
+            }
+            self.info(text + ". Use \"Recreate existing\" to encode them again.", cx);
+            cx.notify();
+            return Ok(0);
+        }
+        let skipped = skipped + attached;
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = async_channel::unbounded::<Msg>();
 
@@ -156,7 +232,7 @@ impl AppState {
             .map_err(|e| format!("cannot start proxy job: {e}"))?;
 
         let task = cx.spawn(async move |this, cx| {
-            let (mut ok, mut reused, mut failed) = (0usize, 0usize, Vec::new());
+            let mut failed = Vec::new();
             while let Ok(msg) = rx.recv().await {
                 let finished = matches!(msg, Msg::Finished { .. });
                 let alive = this.update(cx, |s, cx| {
@@ -173,10 +249,10 @@ impl AppState {
                                 j.status.progress = p;
                             }
                         }
-                        Msg::Done { media, proxy, reused: r } => {
-                            if r { reused += 1 } else { ok += 1 }
+                        Msg::Done { media, proxy } => {
                             if let Some(j) = &mut s.proxy_job {
                                 j.status.done += 1;
+                                j.status.created += 1;
                             }
                             s.proxies.invalidate();
                             let current = s.timeline().media(media).ok().and_then(|m| m.proxy.clone());
@@ -185,19 +261,23 @@ impl AppState {
                             }
                         }
                         Msg::Failed { name, error } => {
+                            if let Some(j) = &mut s.proxy_job {
+                                j.status.done += 1;
+                            }
                             failed.push(name.clone());
                             s.error(format!("Proxy for {name} failed: {error}"), cx);
                         }
                         Msg::Finished { cancelled } => {
-                            s.proxy_job = None;
+                            let status = s.proxy_job.take().map(|j| j.status).unwrap_or_default();
                             s.proxies.invalidate();
+                            let created = status.created;
                             let mut text = if cancelled {
-                                format!("Proxy generation cancelled ({ok} created)")
+                                format!("Proxy generation cancelled ({created} of {} created)", status.total)
                             } else {
-                                format!("Proxies ready: {ok} created")
+                                format!("Proxies ready: {created} created")
                             };
-                            if reused > 0 {
-                                text += &format!(", {reused} reused");
+                            if status.skipped > 0 {
+                                text += &format!(", {} skipped (already had one)", status.skipped);
                             }
                             if failed.is_empty() {
                                 s.info(text, cx);
@@ -215,11 +295,15 @@ impl AppState {
         });
 
         self.proxy_job = Some(ProxyJob {
-            status: ProxyJobStatus { done: 0, total, current: None, progress: 0.0 },
+            status: ProxyJobStatus { done: 0, total, created: 0, skipped, current: None, progress: 0.0 },
             cancel,
             _task: task,
         });
-        self.info(format!("Generating {total} prox{}…", if total == 1 { "y" } else { "ies" }), cx);
+        let mut text = format!("Generating {total} prox{}", if total == 1 { "y" } else { "ies" });
+        if skipped > 0 {
+            text += &format!(" ({skipped} already had one)");
+        }
+        self.info(text + "…", cx);
         cx.notify();
         Ok(total)
     }
@@ -242,10 +326,6 @@ fn run_job(targets: Vec<Target>, cancel: Arc<AtomicBool>, tx: async_channel::Sen
             break;
         }
         let proxy = Proxy { path: t.dst.clone(), width: t.width, height: t.height };
-        if t.dst.is_file() {
-            let _ = tx.send_blocking(Msg::Done { media: t.media, proxy, reused: true });
-            continue;
-        }
         let _ = tx.send_blocking(Msg::Started { index, name: t.name.clone() });
         let mut last = -1.0;
         let result = media::generate_proxy(&t.src, &t.dst, t.width, t.height, t.alpha, t.duration, &cancel, |p| {
@@ -256,7 +336,7 @@ fn run_job(targets: Vec<Target>, cancel: Arc<AtomicBool>, tx: async_channel::Sen
         });
         match result {
             Ok(()) => {
-                let _ = tx.send_blocking(Msg::Done { media: t.media, proxy, reused: false });
+                let _ = tx.send_blocking(Msg::Done { media: t.media, proxy });
             }
             Err(_) if cancel.load(Ordering::Relaxed) => break,
             Err(e) => {
@@ -286,6 +366,8 @@ pub struct ProxyDraft {
     pub custom: String,
     /// The next typed digit replaces `custom` (set when Custom is picked).
     pub fresh: bool,
+    /// Re-encode videos that already have a proxy.
+    pub force: bool,
     pub error: Option<String>,
 }
 
@@ -309,7 +391,7 @@ impl AppState {
         }
         self.close_context_menu(cx);
         self.cancel_drag(cx);
-        self.proxy_dialog = Some(ProxyDraft { choice: ProxyChoice::Scale(0.5), custom: "540".into(), fresh: true, error: None });
+        self.proxy_dialog = Some(ProxyDraft { choice: ProxyChoice::Scale(0.5), custom: "540".into(), fresh: true, force: false, error: None });
         window.focus(&self.proxy_focus);
         cx.notify();
     }
@@ -323,7 +405,13 @@ impl AppState {
 
     fn confirm_proxy_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.proxy_dialog.clone() else { return };
-        let result = d.size().and_then(|size| self.start_proxy_job(size, None, cx));
+        let result = d.size().and_then(|size| {
+            let plan = self.proxy_plan(size, None, d.force);
+            if plan.to_encode() == 0 && plan.to_attach() == 0 && plan.skipped > 0 {
+                return Err("Every video already has a proxy. Turn on \"Recreate existing\" to encode them again.".into());
+            }
+            self.start_proxy_job(size, None, d.force, cx)
+        });
         match result {
             Ok(_) => self.close_proxy_dialog(window, cx),
             Err(e) => {
@@ -446,27 +534,47 @@ pub fn render_proxy_dialog(state: &AppState, cx: &mut Context<AppState>) -> Opti
         .child(div().text_xs().text_color(c(theme::TEXT_DIM)).child("px (width keeps each video's aspect ratio)"));
 
     // Per-file preview of the resulting sizes.
+    let plan_rows: Vec<Option<PlanRow>> = videos
+        .iter()
+        .map(|m| size.as_ref().ok().and_then(|s| state.plan_row(m, *s, d.force)))
+        .collect();
+    let with_proxy = videos.iter().filter(|m| state.proxies.active(m).is_some()).count();
+    let to_encode = plan_rows.iter().filter(|r| matches!(r, Some(PlanRow::Encode { .. }))).count();
     let rows: Vec<AnyElement> = videos
         .iter()
-        .take(6)
-        .map(|m| {
+        .zip(&plan_rows)
+        .take(8)
+        .map(|(m, row)| {
             let dims = size.as_ref().ok().and_then(|s| s.dimensions(m.info.width, m.info.height));
-            let exists = dims.is_some_and(|(w, h)| media::proxy_path(&m.info.path, w, h).is_file());
             let target = match dims {
                 Some((w, h)) => format!("{}×{} → {w}×{h}", m.info.width, m.info.height),
                 None => "—".into(),
+            };
+            let (note, color) = match row {
+                Some(PlanRow::HasProxy(w, h)) => (format!("skip · has {w}×{h}"), 0x9fd3a8),
+                Some(PlanRow::OnDisk) => ("on disk · attach".to_string(), 0x9fd3a8),
+                Some(PlanRow::Encode { recreate: true }) => ("recreate".to_string(), theme::PROXY_BADGE),
+                Some(PlanRow::Encode { recreate: false }) => ("generate".to_string(), theme::TEXT),
+                None => (String::new(), theme::TEXT_DIM),
             };
             div()
                 .flex()
                 .gap_2()
                 .text_xs()
                 .child(div().flex_1().overflow_hidden().text_ellipsis().whitespace_nowrap().child(m.name.clone()))
-                .child(div().font_family("Menlo").text_color(c(theme::TEXT_DIM)).child(target))
-                .when(exists, |el| el.child(div().text_color(c(0x9fd3a8)).child("exists, reused")))
+                .child(div().flex_none().font_family("Menlo").text_color(c(theme::TEXT_DIM)).child(target))
+                .child(div().flex_none().w(px(120.0)).flex().justify_end().whitespace_nowrap().text_color(c(color)).child(note))
                 .into_any_element()
         })
         .collect();
-    let more = videos.len().saturating_sub(6);
+    let more = videos.len().saturating_sub(8);
+    let force = d.force;
+    let summary = format!(
+        "{with_proxy} of {} video{} already {} a proxy · {to_encode} to generate",
+        videos.len(),
+        if videos.len() == 1 { "" } else { "s" },
+        if with_proxy == 1 { "has" } else { "have" },
+    );
 
     let folder = videos
         .first()
@@ -507,6 +615,22 @@ pub fn render_proxy_dialog(state: &AppState, cx: &mut Context<AppState>) -> Opti
         .when(!videos.is_empty(), |p| {
             p.child(
                 section("Files")
+                    .child(div().text_sm().child(summary))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(chip("proxy-force", if force { "✓ Recreate existing" } else { "Recreate existing" }, force).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, _, cx| this.update_proxy_draft(cx, |d| d.force = !d.force)),
+                            ))
+                            .child(div().text_xs().text_color(c(theme::TEXT_DIM)).child(if force {
+                                "Every video is encoded again, replacing its proxy."
+                            } else {
+                                "Videos that already have a proxy are skipped."
+                            })),
+                    )
                     .children(rows)
                     .when(more > 0, |s| s.child(div().text_xs().text_color(c(theme::TEXT_DIM)).child(format!("…and {more} more"))))
                     .child(div().text_xs().text_color(c(theme::TEXT_DIM)).child(format!("Saved in {folder}"))),
@@ -559,14 +683,19 @@ pub fn render_proxy_dialog(state: &AppState, cx: &mut Context<AppState>) -> Opti
     )
 }
 
-/// Status-bar element for a running job: "Proxies 2/10 · C0008.MP4 42%  [Cancel]".
+/// Status-bar element for a running job:
+/// "Proxies 3/10 · C0008.MP4 42% · 2 created, 4 skipped  [Cancel]".
 pub fn render_job_status(state: &AppState, cx: &mut Context<AppState>) -> Option<AnyElement> {
     let j = state.proxy_job.as_ref()?;
     let s = &j.status;
-    let label = match &s.current {
+    let mut label = match &s.current {
         Some(name) => format!("Proxies {}/{} · {name} {:.0}%", (s.done + 1).min(s.total), s.total, s.progress * 100.0),
         None => format!("Proxies {}/{}", s.done, s.total),
     };
+    label += &format!(" · {} created", s.created);
+    if s.skipped > 0 {
+        label += &format!(", {} skipped", s.skipped);
+    }
     Some(
         div()
             .flex()

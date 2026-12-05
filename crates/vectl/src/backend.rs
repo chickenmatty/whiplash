@@ -162,7 +162,7 @@ impl Offline {
             Request::Select { .. } => live_only("select"),
             Request::Zoom { .. } => live_only("zoom"),
             Request::CancelProxies => live_only("cancel-proxies"),
-            Request::GenerateProxies { size, media } => match self.proxies(size, media) {
+            Request::GenerateProxies { size, media, force } => match self.proxies(size, media, force) {
                 Ok(n) => Response::outcome(Outcome::Count { count: n }),
                 Err(e) => Response::error(format!("{e:#}")),
             },
@@ -170,8 +170,10 @@ impl Offline {
     }
 
     /// Offline proxy generation: encodes synchronously (progress on stderr)
-    /// and attaches each proxy. Existing proxy files are reused.
-    fn proxies(&mut self, size: timeline::ProxySize, only: Option<Vec<timeline::MediaId>>) -> Result<usize> {
+    /// and attaches each proxy. Unless `force`, videos whose proxy file
+    /// exists are skipped and proxy files already on disk at the target size
+    /// are attached without encoding. Returns how many files were encoded.
+    fn proxies(&mut self, size: timeline::ProxySize, only: Option<Vec<timeline::MediaId>>, force: bool) -> Result<usize> {
         use std::sync::atomic::AtomicBool;
         let videos: Vec<timeline::Media> = self
             .editor
@@ -186,12 +188,20 @@ impl Offline {
             bail!("there are no matching videos in the project");
         }
         let total = videos.len();
+        let (mut created, mut skipped) = (0, 0);
         for (i, m) in videos.into_iter().enumerate() {
             let (w, h) = size.dimensions(m.info.width, m.info.height).context("invalid proxy size")?;
             let dst = media::proxy_path(&m.info.path, w, h);
-            if dst.is_file() {
-                eprintln!("[{}/{total}] {}: reusing {}", i + 1, m.name, dst.display());
+            if let Some(p) = m.proxy.as_ref().filter(|p| !force && p.path.is_file()) {
+                eprintln!("[{}/{total}] {}: has a {}x{} proxy, skipped", i + 1, m.name, p.width, p.height);
+                skipped += 1;
+                continue;
+            }
+            if !force && dst.is_file() {
+                eprintln!("[{}/{total}] {}: attaching existing {}", i + 1, m.name, dst.display());
+                skipped += 1;
             } else {
+                created += 1;
                 eprintln!("[{}/{total}] {}: {}x{} -> {w}x{h}", i + 1, m.name, m.info.width, m.info.height);
                 let dur = m.info.duration_seconds.unwrap_or(0.0);
                 media::generate_proxy(&m.info.path, &dst, w, h, m.info.has_alpha, dur, &AtomicBool::new(false), |_| {})
@@ -201,7 +211,8 @@ impl Offline {
             self.editor.apply(&Command::SetMediaProxy { media: m.id, proxy: Some(proxy) }).map_err(|e| anyhow!(e))?;
             self.dirty = true;
         }
-        Ok(total)
+        eprintln!("{created} created, {skipped} skipped (already had a proxy)");
+        Ok(created)
     }
 
     /// Probe + AddMedia + optional AddClip, as one atomic edit. `track`

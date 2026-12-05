@@ -51,7 +51,7 @@ clips get a white outline; the selected track's lane is tinted.
 | Import | `Cmd I`, File > Import, drag and drop, or CLI args |
 | Project | `Cmd S` save, `Cmd Shift S` save as, `Cmd O` open |
 | Settings | `Cmd ,`, File > Project Settings…, or click the fps label |
-| Proxies | File > Generate Proxies… (3/4, 1/2, 1/4, or a custom height in px). Progress and Cancel appear in the status bar; File > Cancel Proxy Generation also stops it. Clips playing from a proxy show `PROXY` in their label. |
+| Proxies | File > Generate Proxies… (3/4, 1/2, 1/4, or a custom height in px). The dialog shows how many videos already have a proxy and what happens to each file; those are skipped unless **Recreate existing** is on. Progress, the number created so far, and Cancel appear in the status bar; File > Cancel Proxy Generation also stops it. Clips playing from a proxy show an amber `PROXY` badge in their top-right corner. |
 | Undo / redo | `Cmd Z` / `Cmd Shift Z` |
 | New track | `Cmd T` or "+ Track" |
 

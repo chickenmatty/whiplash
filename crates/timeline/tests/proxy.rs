@@ -67,9 +67,15 @@ fn json_shapes_and_old_projects() {
     .unwrap();
     assert!(matches!(cmd, Command::SetMediaProxy { media: MediaId(3), proxy: Some(_) }));
     let req: Request = serde_json::from_str(r#"{"req":"generate_proxies","size":{"scale":0.5}}"#).unwrap();
-    assert_eq!(req, Request::GenerateProxies { size: ProxySize::Scale(0.5), media: None });
+    assert_eq!(req, Request::GenerateProxies { size: ProxySize::Scale(0.5), media: None, force: false });
     let req: Request = serde_json::from_str(r#"{"req":"generate_proxies","size":{"height":540},"media":[1,2]}"#).unwrap();
-    assert_eq!(req, Request::GenerateProxies { size: ProxySize::Height(540), media: Some(vec![MediaId(1), MediaId(2)]) });
+    assert_eq!(req, Request::GenerateProxies { size: ProxySize::Height(540), media: Some(vec![MediaId(1), MediaId(2)]), force: false });
+    let req: Request = serde_json::from_str(r#"{"req":"generate_proxies","size":{"scale":0.25},"force":true}"#).unwrap();
+    assert_eq!(req, Request::GenerateProxies { size: ProxySize::Scale(0.25), media: None, force: true });
+    // Job status from an older app (no created/skipped) still parses.
+    let st: ::timeline::protocol::ProxyJobStatus =
+        serde_json::from_str(r#"{"done":1,"total":3,"current":null,"progress":0.5}"#).unwrap();
+    assert_eq!((st.created, st.skipped), (0, 0));
 
     // Media without a proxy serializes without the field and old files load.
     let mut tl = Timeline::default();
