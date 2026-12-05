@@ -43,6 +43,7 @@ cargo run -p video-editor --release -- my_project.vproj
 | Remove gaps | Right-click a gap > Delete Gap / Delete All Gaps / Delete All Gaps in This Track |
 | Undo / redo | Cmd+Z / Cmd+Shift+Z |
 | New track | Cmd+T or "+ Track" |
+| Reorder tracks | Drag a track header up or down |
 | Save / open project | Cmd+S / Cmd+O (`.vproj` JSON) |
 | Project settings (size, fps, encoding) | Cmd+, , File > Project Settings…, or click the fps/size label in the status bar |
 | Generate proxies | File > Generate Proxies… (3/4, 1/2, 1/4 or a custom height). Videos that already have one are skipped unless you tick "Recreate existing". Clips on a proxy show a `PROXY` badge. Delete a proxy file to go back to the original. |

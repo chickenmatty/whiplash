@@ -73,6 +73,27 @@ pub enum Drag {
     Scrub,
     Clip(ClipDrag),
     Marquee(Marquee),
+    Track(TrackDrag),
+}
+
+/// Reordering a track by dragging its header.
+#[derive(Clone, Debug)]
+pub struct TrackDrag {
+    pub track: TrackId,
+    /// Index of the track when the drag started.
+    pub from: usize,
+    pub down: Point<Pixels>,
+    /// Becomes true after a few pixels of movement (a plain click only selects).
+    pub active: bool,
+    /// Insertion slot: 0 = above the first track, `n` = below the last.
+    pub slot: usize,
+}
+
+/// Final index for `Command::MoveTrack` when a track at `from` is dropped
+/// into insertion slot `slot` (0..=n). `None` if it wouldn't move.
+pub fn track_drop_index(from: usize, slot: usize) -> Option<usize> {
+    let to = if slot > from { slot - 1 } else { slot };
+    (to != from).then_some(to)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -402,6 +423,7 @@ impl AppState {
     pub fn cursor_style(&self) -> CursorStyle {
         match &self.drag {
             Drag::Scrub => return CursorStyle::ResizeLeftRight,
+            Drag::Track(d) if d.active => return CursorStyle::ClosedHand,
             Drag::Clip(d) if d.active => {
                 return match d.mode {
                     DragMode::Move => CursorStyle::ClosedHand,
@@ -667,6 +689,20 @@ impl AppState {
         let g = self.geo();
         let x = f32::from(ev.position.x);
         match &self.drag {
+            Drag::Track(d) => {
+                let mut d = d.clone();
+                if !d.active {
+                    if f32::from((ev.position.y - d.down.y).abs()) < 4.0 {
+                        return;
+                    }
+                    d.active = true;
+                }
+                let n = self.timeline().tracks.len();
+                let cy = g.content_y(f32::from(ev.position.y));
+                d.slot = ((cy / theme::TRACK_H).round().max(0.0) as usize).min(n);
+                self.drag = Drag::Track(d);
+                cx.notify();
+            }
             Drag::Scrub => {
                 let f = g.frame_round(x).max(0);
                 if f != self.playhead {
@@ -843,6 +879,15 @@ impl AppState {
         match drag {
             Drag::None => return,
             Drag::Scrub => {}
+            Drag::Track(d) => {
+                if d.active
+                    && let Some(index) = track_drop_index(d.from, d.slot)
+                    && self.apply(Command::MoveTrack { track: d.track, index }, cx).is_ok()
+                {
+                    let name = self.timeline().track(d.track).map(|t| t.name.clone()).unwrap_or_default();
+                    self.info(format!("Moved {name} to position {}", index + 1), cx);
+                }
+            }
             Drag::Marquee(m) => {
                 if m.active {
                     let n = self.selected_clips.len();
@@ -1103,6 +1148,20 @@ impl AppState {
             let b = rect(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
             s.set_mask(Some(lanes));
             s.rquad(b, with_alpha(c(theme::ACCENT), 0.14), 2.0, Some((with_alpha(c(theme::ACCENT), 0.85), 1.0)));
+            s.set_mask(None);
+        }
+
+        // Track reorder: highlight the dragged track and show where it lands.
+        if let Drag::Track(d) = &self.drag
+            && d.active
+        {
+            s.set_mask(Some(lanes));
+            let y = g.track_top(d.from);
+            s.quad(rect(g.left, y, g.right(), y + theme::TRACK_H), with_alpha(c(theme::ACCENT), 0.12));
+            if track_drop_index(d.from, d.slot).is_some() {
+                let ly = g.track_top(d.slot);
+                s.quad(rect(g.left, ly - 1.5, g.right(), ly + 1.5), c(theme::ACCENT));
+            }
             s.set_mask(None);
         }
 
@@ -1556,14 +1615,21 @@ impl AppState {
             })
             .collect();
         let selected = self.selected_track;
+        let track_drag = match &self.drag {
+            Drag::Track(d) if d.active => Some((d.from, d.slot)),
+            _ => None,
+        };
 
         let header_rows = tracks
             .into_iter()
             .map(|(i, id, name, muted, hidden, nclips)| {
                 let is_sel = selected == Some(id);
                 let top = theme::RULER_H + i as f32 * theme::TRACK_H - scroll_y;
+                let dragging = track_drag.is_some_and(|(from, _)| from == i);
                 div()
                     .id(("track-header", i))
+                    .cursor(if track_drag.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
+                    .when(dragging, |d| d.opacity(0.55))
                     .absolute()
                     .left_0()
                     .top(px(top))
@@ -1652,10 +1718,12 @@ impl AppState {
                     )
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                             window.focus(&this.focus);
                             this.selected_track = Some(id);
                             this.context_menu = None;
+                            // Drag the header up/down to reorder tracks.
+                            this.drag = Drag::Track(TrackDrag { track: id, from: i, down: ev.position, active: false, slot: i });
                             cx.notify();
                         }),
                     )
@@ -1685,6 +1753,16 @@ impl AppState {
                 cx.notify();
             }))
             .children(header_rows)
+            .children(track_drag.filter(|(from, slot)| track_drop_index(*from, *slot).is_some()).map(|(_, slot)| {
+                // Insertion marker between headers.
+                div()
+                    .absolute()
+                    .left_0()
+                    .w_full()
+                    .top(px(theme::RULER_H + slot as f32 * theme::TRACK_H - scroll_y - 1.5))
+                    .h(px(3.0))
+                    .bg(c(theme::ACCENT))
+            }))
             .child(
                 // Ruler-height top bar (drawn last so it covers scrolled rows).
                 div()
@@ -1787,4 +1865,21 @@ fn tick_positions(step: Step, g: &Geo, t0: f64, t1: f64) -> Vec<f32> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod track_drag_tests {
+    use super::track_drop_index;
+
+    #[test]
+    fn drop_index_accounts_for_removed_track() {
+        // Track 1 of 4 (slots 0..=4).
+        assert_eq!(track_drop_index(1, 0), Some(0)); // to the top
+        assert_eq!(track_drop_index(1, 1), None); // its own top edge
+        assert_eq!(track_drop_index(1, 2), None); // its own bottom edge
+        assert_eq!(track_drop_index(1, 3), Some(2));
+        assert_eq!(track_drop_index(1, 4), Some(3)); // to the bottom
+        assert_eq!(track_drop_index(0, 4), Some(3));
+        assert_eq!(track_drop_index(3, 0), Some(0));
+    }
 }

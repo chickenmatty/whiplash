@@ -55,6 +55,7 @@ clips get a white outline; the selected track's lane is tinted.
 | Proxies | File > Generate Proxies… (3/4, 1/2, 1/4, or a custom height in px). The dialog shows how many videos already have a proxy and what happens to each file; those are skipped unless **Recreate existing** is on. Progress, the number created so far, and Cancel appear in the status bar; File > Cancel Proxy Generation also stops it. Clips playing from a proxy show an amber `PROXY` badge in their top-right corner. |
 | Undo / redo | `Cmd Z` / `Cmd Shift Z` |
 | New track | `Cmd T` or "+ Track" |
+| Reorder tracks | drag a track header up or down; a blue line shows where it will land (one undo step, `MoveTrack`) |
 
 ## Implementation notes
 
@@ -64,7 +65,7 @@ clips get a white outline; the selected track's lane is tinted.
 * **Ruler:** major steps run 1/2/5/10 frames, then 1 s … 2 h, picked so labels
   are at least 80 px apart. From 40 px per frame, the ruler shows numbered
   frame cells and clips show one exact thumbnail per frame.
-* **Drags** are tracked as `Drag::{Scrub, Clip, Marquee}`. Mouse-move and
+* **Drags** are tracked as `Drag::{Scrub, Clip, Marquee, Track}`. Mouse-move and
   mouse-up are registered globally so a drag keeps working outside the
   timeline. A clip drag becomes an edit (`MoveClip`/`TrimStart`/`TrimEnd`)
   only on release. If that edit fails, the clip stays where it was and the
