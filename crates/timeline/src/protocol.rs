@@ -71,6 +71,19 @@ pub enum Request {
     },
     /// Stop a running proxy job (finished proxies are kept).
     CancelProxies,
+    /// Render the timeline to a video file in the background, using the
+    /// project's encoding settings and the original media (never proxies).
+    /// The container follows the codec (`.mp4`, or `.mov` for ProRes);
+    /// `path` is used as given. An existing file is only replaced with
+    /// `overwrite`. Progress is reported in `SessionState::export_job`, the
+    /// outcome in `SessionState::last_export`.
+    Export {
+        path: PathBuf,
+        #[serde(default)]
+        overwrite: bool,
+    },
+    /// Stop a running export (nothing is written to the destination).
+    CancelExport,
 }
 
 fn yes() -> bool {
@@ -94,6 +107,31 @@ pub struct SessionState {
     /// Running proxy generation, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_job: Option<ProxyJobStatus>,
+    /// Running export, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_job: Option<ExportJobStatus>,
+    /// How the most recent export ended (kept until the next one starts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_export: Option<ExportResult>,
+}
+
+/// Progress of a background export.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExportJobStatus {
+    pub path: PathBuf,
+    /// 0..=1
+    pub progress: f64,
+}
+
+/// How an export ended.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExportResult {
+    pub path: PathBuf,
+    /// True if the file was written.
+    pub ok: bool,
+    /// Why it failed, or `"cancelled"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Progress of a background proxy job.

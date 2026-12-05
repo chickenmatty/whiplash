@@ -13,6 +13,7 @@ The GPUI binary is `video-editor`. Usage: `video-editor [media files… | projec
 | `preview.rs` | Layered compositing of visible tracks at the playhead |
 | `context_menu.rs` | Right-click overlay menus |
 | `settings_view.rs` | Project Settings sheet |
+| `export.rs` | File > Export…: save panel, background export job, toolbar progress |
 | `proxies.rs` | Generate Proxies dialog, background proxy job, proxy-or-original resolver |
 | `control.rs` | Unix-socket control server |
 | `images.rs` | `Arc<RenderImage>` cache per decoded frame, freed with `cx.drop_image` |
@@ -52,6 +53,7 @@ clips get a white outline; the selected track's lane is tinted.
 | Import | `Cmd I`, File > Import, drag and drop, or CLI args |
 | Project | `Cmd S` save, `Cmd Shift S` save as, `Cmd O` open |
 | Settings | `Cmd ,`, File > Project Settings…, or click the fps label |
+| Export | `Cmd E` or File > Export… asks where to save (named after the project, with the codec's extension: `.mp4`, `.mov` for ProRes) and renders in the background. Progress and Cancel appear in the status bar; File > Cancel Export also stops it. Settings come from Project Settings; the document is snapshotted when the export starts, so editing meanwhile is safe. |
 | Proxies | File > Generate Proxies… (3/4, 1/2, 1/4, or a custom height in px). The dialog shows how many videos already have a proxy and what happens to each file; those are skipped unless **Recreate existing** is on. Progress, the number created so far, and Cancel appear in the status bar; File > Cancel Proxy Generation also stops it. Clips playing from a proxy show an amber `PROXY` badge in their top-right corner. |
 | Undo / redo | `Cmd Z` / `Cmd Shift Z` |
 | New track | `Cmd T` or "+ Track" |

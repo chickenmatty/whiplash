@@ -24,6 +24,7 @@ use timeline::{Frame, FrameRate, MediaInfo};
 
 mod audio;
 mod cache;
+mod export;
 mod ffmpeg;
 mod frames;
 mod probe;
@@ -31,6 +32,7 @@ mod proxy;
 mod still;
 mod thumbs;
 
+pub use export::{AUDIO_RATE, Plan as ExportPlan, export, kill_running_exports, plan as export_plan};
 pub use ffmpeg::{ffmpeg_path, ffprobe_path};
 pub use frames::{FRAME_CACHE_BYTES, READ_AHEAD_S, STREAM_WINDOW_S};
 pub use probe::{has_image_extension, is_image};

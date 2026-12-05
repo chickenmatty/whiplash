@@ -22,6 +22,23 @@ impl Backend {
         Ok(Backend::Offline(Offline::open(path, rate, width, height)?))
     }
 
+    /// Polls the app until its running export (if any) has ended and returns
+    /// how it ended. Live only.
+    pub fn wait_for_export(&mut self) -> Result<Option<timeline::protocol::ExportResult>> {
+        loop {
+            match self.send(Request::State)? {
+                Response::State { session, .. } => {
+                    if session.export_job.is_none() {
+                        return Ok(session.last_export);
+                    }
+                }
+                Response::Error { message } => bail!("{message}"),
+                other => bail!("unexpected reply to state request: {other:?}"),
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
     pub fn is_live(&self) -> bool {
         matches!(self, Backend::Live(_))
     }
@@ -162,11 +179,38 @@ impl Offline {
             Request::Select { .. } => live_only("select"),
             Request::Zoom { .. } => live_only("zoom"),
             Request::CancelProxies => live_only("cancel-proxies"),
+            Request::CancelExport => live_only("cancel-export"),
+            Request::Export { path, overwrite } => match self.export(&path, overwrite) {
+                Ok(()) => Response::ok(),
+                Err(e) => Response::error(format!("{e:#}")),
+            },
             Request::GenerateProxies { size, media, force } => match self.proxies(size, media, force) {
                 Ok(n) => Response::outcome(Outcome::Count { count: n }),
                 Err(e) => Response::error(format!("{e:#}")),
             },
         })
+    }
+
+    /// Offline export: renders synchronously and prints progress on stderr.
+    fn export(&mut self, path: &Path, overwrite: bool) -> Result<()> {
+        use std::sync::atomic::AtomicBool;
+        if path.is_dir() {
+            bail!("{} is a folder", path.display());
+        }
+        if path.exists() && !overwrite {
+            bail!("{} already exists (use --overwrite to replace it)", path.display());
+        }
+        let mut shown = -1.0;
+        media::export(self.editor.timeline(), path, &AtomicBool::new(false), |p| {
+            if p - shown >= 0.02 || p >= 1.0 {
+                shown = p;
+                eprint!("\rexporting {:3.0}%", p * 100.0);
+                if p >= 1.0 {
+                    eprintln!();
+                }
+            }
+        })
+        .with_context(|| format!("exporting to {}", path.display()))
     }
 
     /// Offline proxy generation: encodes synchronously (progress on stderr)

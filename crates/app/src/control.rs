@@ -244,6 +244,17 @@ fn handle(
                 Response::error("no proxy job is running")
             }
         }
+        Request::Export { path, overwrite } => match state.start_export(path, overwrite, cx) {
+            Ok(()) => Response::ok(),
+            Err(e) => Response::error(e),
+        },
+        Request::CancelExport => {
+            if state.cancel_export(cx) {
+                Response::ok()
+            } else {
+                Response::error("no export is running")
+            }
+        }
         Request::Zoom { pixels_per_second } => {
             if !(pixels_per_second.is_finite() && pixels_per_second > 0.0) {
                 return Response::error("pixels_per_second must be a positive number");

@@ -42,6 +42,12 @@ vectl proxies --height 540 --media 1 4
 vectl proxies --scale 0.5 --force  # re-encode videos that already have one
 vectl proxies --cancel             # live only
 
+# Export (live: background job, `--wait` blocks until it ends; offline: renders now)
+vectl export final.mp4 --wait     # codec/quality come from `vectl settings`
+vectl export final.mp4 --overwrite
+vectl export --cancel             # live only
+vectl --project edit.vproj export final.mp4 --overwrite
+
 # Inspect
 vectl state                       # full JSON (timeline + session)
 vectl state --summary             # tracks, clips (frames + timecode), gaps

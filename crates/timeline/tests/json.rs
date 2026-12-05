@@ -92,6 +92,41 @@ fn request_shapes() {
     round_trip(&Request::Save { path: "/p.vproj".into() }, json!({"req":"save","path":"/p.vproj"}));
     round_trip(&Request::Load { path: "/p.vproj".into() }, json!({"req":"load","path":"/p.vproj"}));
     round_trip(&Request::Zoom { pixels_per_second: 120.5 }, json!({"req":"zoom","pixels_per_second":120.5}));
+    round_trip(
+        &Request::Export { path: "/out/final.mp4".into(), overwrite: true },
+        json!({"req":"export","path":"/out/final.mp4","overwrite":true}),
+    );
+    round_trip(&Request::CancelExport, json!({"req":"cancel_export"}));
+}
+
+#[test]
+fn export_request_does_not_overwrite_by_default() {
+    let r: Request = serde_json::from_str(r#"{"req":"export","path":"/out.mp4"}"#).unwrap();
+    assert_eq!(r, Request::Export { path: "/out.mp4".into(), overwrite: false });
+}
+
+#[test]
+fn session_state_reports_exports() {
+    use ::timeline::protocol::{ExportJobStatus, ExportResult};
+    // Absent when idle, and old clients' state dumps still parse.
+    let idle = serde_json::to_value(SessionState::default()).unwrap();
+    assert!(idle.get("export_job").is_none() && idle.get("last_export").is_none());
+    let _: SessionState = serde_json::from_value(idle).unwrap();
+
+    let running = SessionState { export_job: Some(ExportJobStatus { path: "/o.mp4".into(), progress: 0.25 }), ..Default::default() };
+    let v = serde_json::to_value(&running).unwrap();
+    assert_eq!(v["export_job"], json!({"path":"/o.mp4","progress":0.25}));
+    assert_eq!(serde_json::from_value::<SessionState>(v).unwrap(), running);
+
+    let failed = SessionState {
+        last_export: Some(ExportResult { path: "/o.mp4".into(), ok: false, error: Some("cancelled".into()) }),
+        ..Default::default()
+    };
+    let v = serde_json::to_value(&failed).unwrap();
+    assert_eq!(v["last_export"], json!({"path":"/o.mp4","ok":false,"error":"cancelled"}));
+    assert_eq!(serde_json::from_value::<SessionState>(v).unwrap(), failed);
+    let done = ExportResult { path: "/o.mp4".into(), ok: true, error: None };
+    assert_eq!(serde_json::to_value(&done).unwrap(), json!({"path":"/o.mp4","ok":true}));
 }
 
 #[test]

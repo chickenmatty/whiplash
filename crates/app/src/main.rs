@@ -11,12 +11,14 @@
 //! * `context_menu`  — right-click overlay menus
 //! * `settings_view` — Project Settings sheet (size, frame rate, encoding)
 //! * `proxies`       — proxy generation dialog/job and proxy-or-original resolution
+//! * `export`        — File ▸ Export…: background render of the timeline to a video file
 //! * `control`       — Unix-socket JSON control server
 //! * `images`        — `RenderImage` cache with GPU atlas eviction
 //! * `theme`         — colors and layout constants
 
 mod context_menu;
 mod control;
+mod export;
 mod images;
 mod preview;
 mod proxies;
@@ -64,6 +66,8 @@ actions!(
         OpenProjectSettings,
         GenerateProxies,
         CancelProxyGeneration,
+        Export,
+        CancelExport,
     ]
 );
 
@@ -78,6 +82,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-o", OpenProject, Some(EDITOR_CONTEXT)),
         KeyBinding::new("cmd-s", SaveProject, Some(EDITOR_CONTEXT)),
         KeyBinding::new("cmd-shift-s", SaveProjectAs, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-e", Export, Some(EDITOR_CONTEXT)),
         KeyBinding::new("cmd-z", Undo, Some(EDITOR_CONTEXT)),
         KeyBinding::new("cmd-shift-z", Redo, Some(EDITOR_CONTEXT)),
         KeyBinding::new("delete", DeleteSelection, Some(EDITOR_CONTEXT)),
@@ -120,6 +125,9 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Open Project…", OpenProject),
                 MenuItem::action("Save Project", SaveProject),
                 MenuItem::action("Save Project As…", SaveProjectAs),
+                MenuItem::separator(),
+                MenuItem::action("Export…", Export),
+                MenuItem::action("Cancel Export", CancelExport),
                 MenuItem::separator(),
                 MenuItem::action("Generate Proxies…", GenerateProxies),
                 MenuItem::action("Cancel Proxy Generation", CancelProxyGeneration),
@@ -352,6 +360,7 @@ impl AppState {
                     .child(msg),
             )
             .children(proxies::render_job_status(self, cx))
+            .children(export::render_job_status(self, cx))
             .when(self.pending_imports > 0, |d| {
                 d.child(
                     div()
@@ -403,6 +412,12 @@ impl Render for AppState {
             .on_action(cx.listener(|this, _: &CancelProxyGeneration, _, cx| {
                 if !this.cancel_proxy_job(cx) {
                     this.info("No proxy generation is running", cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Export, _, cx| this.prompt_export(cx)))
+            .on_action(cx.listener(|this, _: &CancelExport, _, cx| {
+                if !this.cancel_export(cx) {
+                    this.info("No export is running", cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Import, _, cx| this.prompt_import(cx)))
@@ -501,7 +516,10 @@ fn main() {
 
     Application::new().run(move |cx: &mut App| {
         cx.bind_keys(key_bindings());
-        cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
+        cx.on_action(|_: &Quit, cx: &mut App| {
+            media::kill_running_exports();
+            cx.quit()
+        });
         cx.set_menus(menus());
 
         let bounds = Bounds::centered(None, size(px(1360.0), px(880.0)), cx);
@@ -530,6 +548,7 @@ fn main() {
         }
 
         cx.on_window_closed(|cx| {
+            media::kill_running_exports();
             let _ = std::fs::remove_file(socket_path());
             cx.quit();
         })

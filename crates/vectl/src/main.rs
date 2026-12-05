@@ -197,6 +197,21 @@ enum Cmd {
         #[arg(long)]
         cancel: bool,
     },
+    /// Render the timeline to a video file with the project's encoding
+    /// settings (see `settings`). Live: starts a background job in the app;
+    /// add --wait to block until it ends (exit code 1 if it failed).
+    /// With --project: renders synchronously. Use --cancel to stop a running
+    /// live export. An existing PATH is only replaced with --overwrite.
+    Export {
+        #[arg(required_unless_present = "cancel")]
+        path: Option<PathBuf>,
+        #[arg(long, conflicts_with = "cancel")]
+        overwrite: bool,
+        #[arg(long, conflicts_with = "cancel")]
+        wait: bool,
+        #[arg(long)]
+        cancel: bool,
+    },
     /// Send raw Request JSON, e.g. '{"req":"edit","command":{"op":"delete_all_gaps"}}'.
     /// Use `-` to read one request per line from stdin.
     Raw { json: String },
@@ -263,6 +278,20 @@ fn run(cli: Cli) -> Result<bool> {
                 ok &= print(&backend.send(req)?);
             }
             backend.finish()?;
+            return Ok(ok);
+        }
+        Cmd::Export { path: Some(path), overwrite, wait: true, .. } if backend.is_live() => {
+            let ok = print(&backend.send(Request::Export { path: absolute(path), overwrite })?);
+            if !ok {
+                return Ok(false);
+            }
+            let result = backend.wait_for_export()?;
+            let ok = result.as_ref().is_some_and(|r| r.ok);
+            match result {
+                Some(r) if r.ok => eprintln!("exported {}", r.path.display()),
+                Some(r) => eprintln!("export failed: {}", r.error.unwrap_or_default()),
+                None => eprintln!("export ended without a result"),
+            }
             return Ok(ok);
         }
         cmd => build(cmd, &mut backend)?,
@@ -402,6 +431,10 @@ fn build(cmd: Cmd, backend: &mut Backend) -> Result<Vec<Request>> {
                 media: (!media.is_empty()).then(|| media.into_iter().map(MediaId).collect()),
                 force,
             }
+        }
+        Cmd::Export { cancel: true, .. } => Request::CancelExport,
+        Cmd::Export { path, overwrite, .. } => {
+            Request::Export { path: absolute(path.context("give the file to write")?), overwrite }
         }
         Cmd::Raw { json } => serde_json::from_str(&json).context("invalid request JSON")?,
     };

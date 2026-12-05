@@ -60,7 +60,11 @@ enable GPUI's `runtime_shaders` feature in `crates/app/Cargo.toml`.
    shortcuts are scoped with `!ProjectSettings && !ProxyDialog`
    (`EDITOR_CONTEXT` in `main.rs`); a new text-entry surface needs its own
    key context, added to that predicate.
-9. **Pictures decode from `ProxyResolver::picture_path`**, never from
+9. **Export reads originals, never proxies** (`media::export`), and stills go
+   through the `image` crate like the preview. Keep the export graph in
+   step with the preview: layer order, "contain" fitting, hidden tracks
+   (picture) vs muted tracks (sound).
+10. **Pictures decode from `ProxyResolver::picture_path`**, never from
    `media.info.path` directly, so proxies are used when present and deleted
    proxies fall back to the original. Audio always uses the original.
 
@@ -89,7 +93,9 @@ enable GPUI's `runtime_shaders` feature in `crates/app/Cargo.toml`.
 
 ## Known gaps
 
-* There is no export/render yet. `Encoding::ffmpeg_args()` exists for it.
+* Export renders one ffmpeg graph from the original media: no per-clip
+  volume, speed, transitions or effects exist in the model yet, so none are
+  exported. Sources are processed at 8 bit, whatever their bit depth.
 * Several selected clips can't be moved or trimmed together yet.
 * An `import` over the socket can create up to three undo steps (track, media,
   clip).

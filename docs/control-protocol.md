@@ -36,6 +36,8 @@ vectl state --summary
 | Zoom | `{"req":"zoom","pixels_per_second":240}` | Clamped to the valid range; `state` reports the value actually used. |
 | Generate proxies | `{"req":"generate_proxies","size":{"scale":0.5},"media":[1,4],"force":false}` | Returns `count`: files that will be encoded. `size` is `{"scale":f}` or `{"height":px}`; `media` defaults to every video. Videos that already have a working proxy (any size) are skipped, and proxy files already on disk at the target size are attached without encoding; `force: true` re-encodes them all. Encoding runs in the background; progress is in `session.proxy_job`. `count: 0` means there was nothing to encode. |
 | Cancel proxies | `{"req":"cancel_proxies"}` | Stops the job; finished proxies are kept. Error if no job is running. |
+| Export | `{"req":"export","path":"/out/final.mp4","overwrite":false}` | Renders the timeline in the background with the project's encoding settings, from the original media (never proxies). Returns as soon as the job has started; progress is in `session.export_job`, the outcome in `session.last_export`. `path` is used as given, so give it the extension of the codec (`.mp4`, or `.mov` for ProRes). Errors, without starting: an export is already running, the timeline is empty, a source file is missing, the folder doesn't exist, or the file exists and `overwrite` is not `true`. The job works on a snapshot, so editing meanwhile is safe. Nothing is written to `path` unless the export succeeds. |
+| Cancel export | `{"req":"cancel_export"}` | Stops the job; `last_export` becomes `{ok:false,error:"cancelled"}`. Error if no export is running. |
 
 ## Commands
 
@@ -93,7 +95,7 @@ In `add_clip`, `source_in` and `duration` are optional. In
 
 `SessionState` holds live state that isn't part of the document: `playhead`,
 `playing`, `selected_clips`, `selected_track`, `selected_gap` (`{track, start, end}`, only present when a gap is selected), `pixels_per_second`,
-`revision`, `can_undo`, `can_redo`, and `proxy_job` while proxies are being generated: `{done, total, created, skipped, current, progress}`. `total` counts the files to encode, `created` those finished so far, `skipped` the videos that already had a proxy.
+`revision`, `can_undo`, `can_redo`, and `proxy_job` while proxies are being generated: `{done, total, created, skipped, current, progress}`. `total` counts the files to encode, `created` those finished so far, `skipped` the videos that already had a proxy. `export_job` is present while an export runs: `{path, progress}` (0..1). `last_export` is present after one has ended, until the next starts: `{path, ok, error?}`, with `error` being `"cancelled"` or the ffmpeg message.
 
 ## Typical agent workflow
 

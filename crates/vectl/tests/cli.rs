@@ -347,34 +347,48 @@ fn offline_import_failure_leaves_file_untouched() {
 /// Serves one connection: answers `state` with a 25 fps timeline, `undo`
 /// with an error and everything else with ok. Returns the raw request lines.
 fn fake_server(socket: &Path) -> JoinHandle<Vec<String>> {
+    fake_server_n(socket, 1)
+}
+
+/// Like [`fake_server`] but serves `connections` connections one after the
+/// other (one per `vectl` invocation), recording every request.
+fn fake_server_n(socket: &Path, connections: usize) -> JoinHandle<Vec<String>> {
     let _ = std::fs::remove_file(socket);
     let listener = UnixListener::bind(socket).unwrap();
     std::thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut writer = stream;
         let mut seen = Vec::new();
-        loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line).unwrap() == 0 {
-                break;
+        for _ in 0..connections {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                assert!(line.ends_with('\n'), "request not newline-terminated: {line:?}");
+                assert_eq!(line.matches('\n').count(), 1, "request spans several lines: {line:?}");
+                let req: Request = serde_json::from_str(line.trim_end()).unwrap();
+                let resp = match req {
+                    Request::State => Response::State {
+                        timeline: Box::new(Timeline::new(FrameRate::fps(25), 640, 360)),
+                        session: SessionState {
+                            playhead: 7,
+                            pixels_per_second: 100.0,
+                            revision: 3,
+                            last_export: Some(timeline::protocol::ExportResult { path: "/o.mp4".into(), ok: true, error: None }),
+                            ..Default::default()
+                        },
+                    },
+                    Request::Undo => Response::error("nothing to undo"),
+                    Request::Edit { .. } => Response::outcome(timeline::Outcome::Count { count: 2 }),
+                    _ => Response::ok(),
+                };
+                let mut out = serde_json::to_string(&resp).unwrap();
+                out.push('\n');
+                writer.write_all(out.as_bytes()).unwrap();
+                seen.push(line.trim_end().to_string());
             }
-            assert!(line.ends_with('\n'), "request not newline-terminated: {line:?}");
-            assert_eq!(line.matches('\n').count(), 1, "request spans several lines: {line:?}");
-            let req: Request = serde_json::from_str(line.trim_end()).unwrap();
-            let resp = match req {
-                Request::State => Response::State {
-                    timeline: Box::new(Timeline::new(FrameRate::fps(25), 640, 360)),
-                    session: SessionState { playhead: 7, pixels_per_second: 100.0, revision: 3, ..Default::default() },
-                },
-                Request::Undo => Response::error("nothing to undo"),
-                Request::Edit { .. } => Response::outcome(timeline::Outcome::Count { count: 2 }),
-                _ => Response::ok(),
-            };
-            let mut out = serde_json::to_string(&resp).unwrap();
-            out.push('\n');
-            writer.write_all(out.as_bytes()).unwrap();
-            seen.push(line.trim_end().to_string());
         }
         seen
     })
@@ -481,4 +495,87 @@ fn live_connection_failure() {
     let o = vectl(&["--socket", "/tmp/vectl-definitely-not-there.sock", "state"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("cannot connect"));
+}
+
+// ----------------------------------------------------------------------
+// Export
+// ----------------------------------------------------------------------
+
+fn sample(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples").join(name).to_string_lossy().into_owned()
+}
+
+#[test]
+fn offline_export_renders_the_project_and_protects_existing_files() {
+    let dir = tmpdir("export");
+    let proj = dir.join("p.vproj");
+    let (p, out) = (proj.to_str().unwrap(), dir.join("out.mp4"));
+    let o = vectl(&["-p", p, "--size", "320x180", "import", &sample("video_only_25fps.mp4"), "--compact"]);
+    ok_json(&o);
+    let before = std::fs::read_to_string(&proj).unwrap();
+
+    let o = vectl(&["-p", p, "export", out.to_str().unwrap()]);
+    assert_eq!(ok_json(&o), json!({"status": "ok"}));
+    assert_eq!(std::fs::read_to_string(&proj).unwrap(), before, "exporting doesn't change the project");
+    let probe = Command::new(media::ffprobe_path())
+        .args(["-v", "error", "-count_frames", "-select_streams", "v:0"])
+        .args(["-show_entries", "stream=width,height,nb_read_frames", "-of", "csv=p=0"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "320,180,120");
+
+    // Refuses to replace the file unless told to.
+    std::fs::write(&out, b"keep me").unwrap();
+    let o = vectl(&["-p", p, "export", out.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1), "{}", stdout(&o));
+    assert!(stdout(&o).contains("already exists"));
+    assert_eq!(std::fs::read(&out).unwrap(), b"keep me");
+    ok_json(&vectl(&["-p", p, "export", out.to_str().unwrap(), "--overwrite"]));
+    assert!(std::fs::metadata(&out).unwrap().len() > 1000);
+}
+
+#[test]
+fn offline_export_of_an_empty_project_fails_cleanly() {
+    let dir = tmpdir("export-empty");
+    let proj = dir.join("p.vproj");
+    let out = dir.join("out.mp4");
+    let o = vectl(&["-p", proj.to_str().unwrap(), "export", out.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stdout(&o).contains("empty"), "{}", stdout(&o));
+    assert!(!out.exists() && !proj.exists());
+    // Live-only subcommands say so offline.
+    let o = vectl(&["-p", proj.to_str().unwrap(), "export", "--cancel"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(stdout(&o).contains("requires the live app"));
+}
+
+#[test]
+fn live_export_requests() {
+    let s = sock("export");
+    let server = fake_server_n(&s, 3);
+    let dir = tmpdir("export-live");
+    let run = |args: &[&str]| {
+        Command::new(BIN)
+            .current_dir(&dir)
+            .args(["--socket", s.to_str().unwrap()])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    ok_json(&run(&["export", "out.mp4", "--overwrite"]));
+    ok_json(&run(&["export", "--cancel"]));
+    let o = run(&["export", "--wait", "b.mp4"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("exported /o.mp4"));
+    let o = run(&["export"]);
+    assert_eq!(o.status.code(), Some(2), "a path is required unless cancelling");
+    let seen = parsed(&server.join().unwrap());
+    let out = dir.canonicalize().unwrap().join("out.mp4");
+    assert_eq!(seen[0], json!({"req": "export", "path": out, "overwrite": true}), "relative paths are made absolute");
+    assert_eq!(seen[1], json!({"req": "cancel_export"}));
+    assert_eq!(seen[2]["req"], "export");
+    assert_eq!(seen[2]["overwrite"], false);
+    assert_eq!(seen[3], json!({"req": "state"}), "--wait polls the state until the export ends");
+    let _ = std::fs::remove_file(&s);
 }

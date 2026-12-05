@@ -173,6 +173,10 @@ pub struct AppState {
     /// Picks proxy-or-original for picture decoding.
     pub proxies: crate::proxies::ProxyResolver,
     pub proxy_job: Option<crate::proxies::ProxyJob>,
+    pub export_job: Option<crate::export::ExportJob>,
+    pub last_export: Option<timeline::protocol::ExportResult>,
+    /// Folder of the last export, offered again by the save panel.
+    pub last_export_dir: Option<PathBuf>,
     pub proxy_dialog: Option<crate::proxies::ProxyDraft>,
     pub proxy_focus: FocusHandle,
     _tasks: Vec<Task<()>>,
@@ -227,6 +231,9 @@ impl AppState {
             playhead_rate: Timeline::default().frame_rate,
             proxies: Default::default(),
             proxy_job: None,
+            export_job: None,
+            last_export: None,
+            last_export_dir: None,
             proxy_dialog: None,
             proxy_focus: cx.focus_handle(),
             _tasks: vec![ready_task, control_task],
@@ -888,6 +895,8 @@ impl AppState {
             can_undo: self.editor.can_undo(),
             can_redo: self.editor.can_redo(),
             proxy_job: self.proxy_job.as_ref().map(|j| j.status.clone()),
+            export_job: self.export_job.as_ref().map(|j| j.status.clone()),
+            last_export: self.last_export.clone(),
         }
     }
 }

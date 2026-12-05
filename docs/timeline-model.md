@@ -118,8 +118,8 @@ JSON).
   converts the playhead the same way, including on undo and load.
 * `Encoding { video_codec: h264|h265|pro_res, quality: high|medium|low, audio_bitrate_kbps }`
   defaults to H.264, CRF 18, AAC 192 kb/s in MP4. `Encoding::ffmpeg_args()`
-  builds the codec arguments for the export (not implemented yet). Project
-  files without the field load with the default.
+  builds the codec arguments for the export (see [media.md](media.md#export)).
+  Project files without the field load with the default.
 
 ## Proxies
 
