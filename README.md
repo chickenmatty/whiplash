@@ -5,7 +5,9 @@ It has a frame-accurate multi-track timeline, linked audio/video clips,
 transparent image overlays, gap management, and a JSON control API so the
 timeline can be inspected and edited from scripts or AI agents.
 
-Read [ARCHITECTURE.md](ARCHITECTURE.md) for the design and the API contracts.
+Documentation is in [docs/](docs/README.md), starting with
+[docs/architecture.md](docs/architecture.md). Contributor and agent rules are
+in [AGENTS.md](AGENTS.md).
 
 ## Requirements
 

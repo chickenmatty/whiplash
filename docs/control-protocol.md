@@ -1,0 +1,110 @@
+# Control protocol
+
+The running app can be inspected and edited programmatically, with no mouse
+or UI automation. The types are in `crates/timeline/src/protocol.rs`
+(`Request`, `Response`, `SessionState`) and `command.rs` (`Command`,
+`Outcome`). The server is `crates/app/src/control.rs`.
+
+## Transport
+
+* Unix domain socket at `$VIDEO_EDITOR_SOCKET`, default `/tmp/video-editor.sock`.
+  The app removes a stale socket file when it starts.
+* Newline-delimited JSON: one `Request` per line, exactly one `Response` line
+  back, in order. A connection can carry any number of requests.
+* Requests run on the UI thread against the live editor, so the window
+  updates immediately. `import` is probed on the connection thread first, so
+  slow files don't freeze the UI.
+
+```sh
+printf '%s\n' '{"req":"state"}' | nc -U /tmp/video-editor.sock
+# or, more conveniently:
+vectl state --summary
+```
+
+## Requests
+
+| Request | JSON | Notes |
+|---|---|---|
+| Edit | `{"req":"edit","command":{…}}` | Any [`Command`](#commands); one undo step. |
+| Import | `{"req":"import","path":"/abs/clip.mp4","track":2,"start":90,"place":true}` | Probes and registers the file. If `place` (default `true`) or `track` is given, it also adds a clip: `track` defaults to the first track (created if there are none), `start` to the end of that track. Can make up to 3 undo steps. |
+| State | `{"req":"state"}` | Full document plus session state. |
+| Undo / Redo | `{"req":"undo"}` / `{"req":"redo"}` | Error if there's nothing to undo or redo. |
+| Seek | `{"req":"seek","frame":120}` | Clamped to ≥ 0; scrolls to keep the playhead visible. |
+| Play / Pause | `{"req":"play"}` / `{"req":"pause"}` | `play` errors on an empty timeline. |
+| Select | `{"req":"select","clips":[3,7]}` | `[]` clears the selection; unknown ids are an error. |
+| Save / Load | `{"req":"save","path":"/abs/p.vproj"}` | Use absolute paths: the app's working directory isn't yours. |
+| Zoom | `{"req":"zoom","pixels_per_second":240}` | Clamped to the valid range; `state` reports the value actually used. |
+
+## Commands
+
+All frame values are integers at the project frame rate (see
+[timeline-model.md](timeline-model.md) for the exact semantics).
+
+```json
+{"op":"add_media","info":{…MediaInfo…}}
+{"op":"add_track","name":"Overlay","index":0}
+{"op":"remove_track","track":8}
+{"op":"move_track","track":8,"index":2}
+{"op":"set_track_muted","track":8,"muted":true}
+{"op":"set_track_hidden","track":8,"hidden":false}
+{"op":"add_clip","track":2,"media":1,"start":0,"source_in":30,"duration":90}
+{"op":"delete_clip","clip":5}
+{"op":"move_clip","clip":5,"track":2,"start":90}
+{"op":"trim_start","clip":5,"start":100}
+{"op":"trim_end","clip":5,"end":200}
+{"op":"set_duration","clip":5,"duration":45}
+{"op":"split_clip","clip":5,"at":120}
+{"op":"separate_audio","clip":3}
+{"op":"delete_gap","track":2,"frame":185}
+{"op":"delete_all_gaps_in_track","track":2}
+{"op":"delete_all_gaps"}
+{"op":"set_project_settings","width":1280,"height":720,"frame_rate":{"num":25,"den":1},
+ "encoding":{"video_codec":"h264","quality":"high","audio_bitrate_kbps":192}}
+{"op":"batch","commands":[{…},{…}]}
+```
+
+In `add_clip`, `source_in` and `duration` are optional. In
+`set_project_settings`, every field is optional.
+
+## Responses
+
+```json
+{"status":"ok"}
+{"status":"ok","outcome":{"result":"clip","clip":10}}
+{"status":"state","timeline":{…Timeline…},"session":{…SessionState…}}
+{"status":"error","message":"clip would overlap clip 5 on the target track"}
+```
+
+`outcome.result` is one of:
+
+| Result | Fields |
+|---|---|
+| `none` | — |
+| `media` | `media` |
+| `track` | `track` |
+| `clip` | `clip` |
+| `split` | `left`, `right` |
+| `gap` | `gap` |
+| `count` | `count` |
+| `batch` | `outcomes` |
+
+`SessionState` holds live state that isn't part of the document: `playhead`,
+`playing`, `selected_clips`, `selected_track`, `pixels_per_second`,
+`revision`, `can_undo`, `can_redo`.
+
+## Typical agent workflow
+
+```sh
+V=target/debug/vectl
+$V state --summary                    # look before editing: ids, frames, gaps
+$V import /abs/path/clip.mp4          # → outcome with the new clip id
+$V separate-audio 3
+$V move 10 --track 9 --start 2.5s     # frame args accept 90, 2.5s, 00:00:02:15
+$V state --compact | jq '.timeline.tracks[0].clips'
+```
+
+* Read `state` first and use the ids it returns. Never guess ids.
+* Errors are reported, never applied halfway, so it's safe to just try an edit.
+* Use `batch` when several edits must succeed or fail together.
+* Offline: `vectl --project file.vproj …` applies the same commands to a
+  file, without the app.

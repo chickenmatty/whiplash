@@ -1,0 +1,82 @@
+# UI (`crates/app`)
+
+The GPUI binary is `video-editor`. Usage: `video-editor [media files… | project.vproj]`.
+
+## Modules
+
+| File | Responsibility |
+|---|---|
+| `main.rs` | Actions, key bindings, menus, toolbar, root view, file drops, CLI args |
+| `state.rs` | `AppState`: `Editor`, playhead, playback, selection, zoom/scroll, media services, import/save/load. `AppState::apply` is the only edit path. |
+| `timeline_view.rs` | Ruler, track headers and clip lanes painted on one canvas; hit testing, drag/trim/snap, marquee selection, gaps |
+| `ruler.rs` | Adaptive tick step and label selection (unit-tested) |
+| `preview.rs` | Layered compositing of visible tracks at the playhead |
+| `context_menu.rs` | Right-click overlay menus |
+| `settings_view.rs` | Project Settings sheet |
+| `control.rs` | Unix-socket control server |
+| `images.rs` | `Arc<RenderImage>` cache per decoded frame, freed with `cx.drop_image` |
+| `theme.rs` | Colours and layout constants |
+
+## Layout
+
+The preview is on top. Below it, the status bar shows: play button, timecode,
+frame number, duration, fps and size (click to open settings), zoom, alpha
+grid toggle, status message and project name. The timeline is at the bottom:
+ruler, track headers (name, **M**ute, **H**ide) and clip lanes.
+
+Clip colours: blue = video with linked audio (with a link icon and a green
+audio strip), purple = video only, green = audio, orange = image. Selected
+clips get a white outline; the selected track's lane is tinted.
+
+## Interactions
+
+| Action | Input |
+|---|---|
+| Zoom around the cursor | `Alt` + wheel; `Cmd =` / `Cmd -`; `Cmd 0` zooms to fit |
+| Scroll | wheel / trackpad (`Shift` + wheel scrolls horizontally) |
+| Seek | click or drag in the ruler; `←`/`→` one frame, `Shift ←/→` one second, `Home`/`End` |
+| Play / pause | `Space` |
+| Select | click a clip; `Shift`-click to toggle; `Cmd A` selects all |
+| Marquee select | drag from empty track space or a gap; `Shift` adds to the selection |
+| Move clip | drag its body (also to another track) |
+| Trim | drag a clip's left or right edge (6 px hot zone) |
+| Snap | always to whole frames; magnetically to clip edges and the playhead within 8 px (yellow line). Hold `Cmd` to turn the magnet off. |
+| Split | `S` or `Cmd K` at the playhead (selected clips, or the clip under the playhead on the selected track) |
+| Delete clips | `Delete` / `Backspace` |
+| Close a gap | click it (no drag) |
+| Clip menu | right-click: Separate Audio (linked clips only), Split at Playhead, Delete Clip |
+| Gap menu | right-click: Delete All Gaps, Delete All Gaps in This Track |
+| Empty lane menu | right-click: Add Track, Delete Track |
+| Import | `Cmd I`, File > Import, drag and drop, or CLI args |
+| Project | `Cmd S` save, `Cmd Shift S` save as, `Cmd O` open |
+| Settings | `Cmd ,`, File > Project Settings…, or click the fps label |
+| Undo / redo | `Cmd Z` / `Cmd Shift Z` |
+| New track | `Cmd T` or "+ Track" |
+
+## Implementation notes
+
+* **Painting:** the ruler and lanes are one `canvas`. `build_scene` makes a
+  display list (quads, text, images, lines) in prepaint, and it is painted in
+  paint. Anything outside the viewport is skipped.
+* **Ruler:** major steps run 1/2/5/10 frames, then 1 s … 2 h, picked so labels
+  are at least 80 px apart. From 40 px per frame, the ruler shows numbered
+  frame cells and clips show one exact thumbnail per frame.
+* **Drags** are tracked as `Drag::{Scrub, Clip, Marquee}`. Mouse-move and
+  mouse-up are registered globally so a drag keeps working outside the
+  timeline. A clip drag becomes an edit (`MoveClip`/`TrimStart`/`TrimEnd`)
+  only on release. If that edit fails, the clip stays where it was and the
+  status bar shows the reason.
+* **Marquee** corners are stored in content coordinates (seconds, y from
+  track 0), so the box stays anchored while the view auto-scrolls.
+* **Key contexts:** editor shortcuts are bound with `!ProjectSettings`, so the
+  settings sheet's fields receive digits, Backspace and Escape. GPUI resolves
+  key bindings *before* key-down listeners. A new text-entry surface needs its
+  own key context, added to that predicate.
+* **Playhead and frame rate:** `AppState` remembers which rate the playhead
+  is expressed in and converts it whenever the document's rate changes
+  (settings, undo, load).
+* **Media readiness:** media callbacks send on a bounded(1) channel. A
+  foreground task drains it and calls `cx.notify()`, so a burst of callbacks
+  causes one redraw.
+* **Robustness:** media services are created lazily, and a panic while
+  creating one disables that feature instead of crashing the app.
