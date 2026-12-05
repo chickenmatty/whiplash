@@ -31,12 +31,13 @@ cargo run -p video-editor --release -- my_project.vproj
 | Scroll | Mouse wheel / trackpad |
 | Move playhead | Click or drag in the ruler; Left/Right step 1 frame, Shift+Left/Right step 1 s, Home/End |
 | Play / pause | Space |
+| Select multiple clips | Drag from empty track space (or a gap) to draw a selection box; hold Shift to add to the selection |
 | Move clip | Drag it, also to another track. Snaps to frames and magnetically to clip edges and the playhead (hold Cmd to turn off the magnet) |
 | Trim | Drag a clip's left or right edge |
 | Split | S or Cmd+K at the playhead |
 | Delete clip | Delete / Backspace |
 | Separate audio | Right-click a linked video clip > Separate Audio |
-| Close a gap | Left-click the gap (only that track is affected) |
+| Close a gap | Click the gap without dragging (only that track is affected) |
 | Remove gaps | Right-click a gap > Delete All Gaps / Delete All Gaps in This Track |
 | Undo / redo | Cmd+Z / Cmd+Shift+Z |
 | New track | Cmd+T or "+ Track" |

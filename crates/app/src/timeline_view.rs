@@ -48,11 +48,31 @@ pub struct ClipDrag {
     pub valid: bool,
 }
 
+/// Rubber-band selection started on empty track space or a gap. Corners are
+/// stored in content coordinates (seconds, pixels from the top of track 0)
+/// so the box stays anchored while the view scrolls.
+#[derive(Clone, Debug)]
+pub struct Marquee {
+    pub down: Point<Pixels>,
+    pub anchor_s: f64,
+    pub anchor_y: f32,
+    pub cur_s: f64,
+    pub cur_y: f32,
+    /// Passed the movement threshold (otherwise it's a plain click).
+    pub active: bool,
+    /// Selection when the drag began (kept when Shift is held).
+    pub base: Vec<ClipId>,
+    pub additive: bool,
+    /// Gap under the press: a click without dragging closes it.
+    pub gap: Option<(usize, Gap)>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Drag {
     None,
     Scrub,
     Clip(ClipDrag),
+    Marquee(Marquee),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -150,6 +170,14 @@ impl Geo {
                 .floor()
                 .max(0.0) as usize,
         )
+    }
+    /// Window `y` → content y (pixels from the top of track 0).
+    pub fn content_y(&self, y: f32) -> f32 {
+        y - self.lanes_top() + self.scroll_y as f32
+    }
+    /// Content y → window `y`.
+    pub fn window_y(&self, cy: f32) -> f32 {
+        cy + self.lanes_top() - self.scroll_y as f32
     }
     pub fn lanes_bounds(&self) -> Bounds<Pixels> {
         Bounds::new(
@@ -454,41 +482,72 @@ impl AppState {
                     orig: c,
                 });
             }
-            Hit::Gap { track, gap } => {
-                let track_id = self.timeline().tracks[track].id;
-                self.selected_track = Some(track_id);
-                if self
-                    .apply(
-                        Command::DeleteGap {
-                            track: track_id,
-                            frame: gap.start,
-                        },
-                        cx,
-                    )
-                    .is_ok()
-                {
-                    let fr = self.timeline().frame_rate;
-                    self.info(
-                        format!(
-                            "Closed gap of {} frames ({:.2}s)",
-                            gap.len(),
-                            fr.frame_to_seconds(gap.len())
-                        ),
-                        cx,
-                    );
-                }
-                self.hover = Hover::None;
-            }
-            Hit::Empty { track } => {
+            Hit::Gap { track, .. } | Hit::Empty { track } => {
                 self.selected_track = Some(self.timeline().tracks[track].id);
-                if !ev.modifiers.shift {
-                    self.selected_clips.clear();
-                }
+                let gap = match hit {
+                    Hit::Gap { track, gap } => Some((track, gap)),
+                    _ => None,
+                };
+                self.begin_marquee(ev, gap);
             }
-            Hit::BelowTracks => self.selected_clips.clear(),
+            Hit::BelowTracks => self.begin_marquee(ev, None),
             Hit::Outside => {}
         }
         cx.notify();
+    }
+
+    fn begin_marquee(&mut self, ev: &MouseDownEvent, gap: Option<(usize, Gap)>) {
+        let g = self.geo();
+        let additive = ev.modifiers.shift;
+        if !additive {
+            self.selected_clips.clear();
+        }
+        let s = g.secs_at(f32::from(ev.position.x));
+        let y = g.content_y(f32::from(ev.position.y));
+        self.drag = Drag::Marquee(Marquee {
+            down: ev.position,
+            anchor_s: s,
+            anchor_y: y,
+            cur_s: s,
+            cur_y: y,
+            active: false,
+            base: self.selected_clips.clone(),
+            additive,
+            gap,
+        });
+    }
+
+    /// Clips intersecting the marquee rectangle, top track first.
+    fn clips_in_marquee(&self, m: &Marquee) -> Vec<ClipId> {
+        let (s0, s1) = (m.anchor_s.min(m.cur_s), m.anchor_s.max(m.cur_s));
+        let (y0, y1) = (m.anchor_y.min(m.cur_y), m.anchor_y.max(m.cur_y));
+        let tl = self.timeline();
+        let fr = tl.frame_rate;
+        let mut out = Vec::new();
+        for (i, t) in tl.tracks.iter().enumerate() {
+            let (ty0, ty1) = (i as f32 * theme::TRACK_H, (i + 1) as f32 * theme::TRACK_H);
+            if ty1 <= y0 || ty0 >= y1 {
+                continue;
+            }
+            for c in &t.clips {
+                let (cs, ce) = (fr.frame_to_seconds(c.start), fr.frame_to_seconds(c.end()));
+                if cs < s1 && ce > s0 {
+                    out.push(c.id);
+                }
+            }
+        }
+        out
+    }
+
+    fn update_marquee_selection(&mut self, m: &Marquee) {
+        let hits = self.clips_in_marquee(m);
+        let mut sel = if m.additive { m.base.clone() } else { Vec::new() };
+        for id in hits {
+            if !sel.contains(&id) {
+                sel.push(id);
+            }
+        }
+        self.selected_clips = sel;
     }
 
     pub fn on_timeline_right_down(
@@ -626,6 +685,25 @@ impl AppState {
                 self.edge_autoscroll(x);
                 cx.notify();
             }
+            Drag::Marquee(m) => {
+                let mut m = m.clone();
+                if !m.active {
+                    let dist = (ev.position.x - m.down.x)
+                        .abs()
+                        .max((ev.position.y - m.down.y).abs());
+                    if f32::from(dist) < 3.0 {
+                        return;
+                    }
+                    m.active = true;
+                }
+                self.edge_autoscroll(x);
+                let g = self.geo();
+                m.cur_s = g.secs_at(x).max(0.0);
+                m.cur_y = g.content_y(f32::from(ev.position.y)).max(0.0);
+                self.update_marquee_selection(&m);
+                self.drag = Drag::Marquee(m);
+                cx.notify();
+            }
             Drag::None => {}
         }
     }
@@ -760,6 +838,31 @@ impl AppState {
         match drag {
             Drag::None => return,
             Drag::Scrub => {}
+            Drag::Marquee(m) => {
+                if m.active {
+                    let n = self.selected_clips.len();
+                    if n > 0 {
+                        self.info(format!("Selected {n} clip{}", if n == 1 { "" } else { "s" }), cx);
+                    }
+                } else if let Some((track, gap)) = m.gap {
+                    // Plain click on a gap: close it (this track only).
+                    if let Some(track_id) = self.timeline().tracks.get(track).map(|t| t.id) {
+                        let cmd = Command::DeleteGap { track: track_id, frame: gap.start };
+                        if self.apply(cmd, cx).is_ok() {
+                            let fr = self.timeline().frame_rate;
+                            self.info(
+                                format!(
+                                    "Closed gap of {} frames ({:.2}s)",
+                                    gap.len(),
+                                    fr.frame_to_seconds(gap.len())
+                                ),
+                                cx,
+                            );
+                        }
+                    }
+                    self.hover = Hover::None;
+                }
+            }
             Drag::Clip(d) => {
                 if d.active {
                     let tl = self.timeline();
@@ -981,6 +1084,18 @@ impl AppState {
                 let dragged = active_drag.as_ref().is_some_and(|d| d.clip == clip.id);
                 self.paint_clip(&mut s, &g, &clip, y, dragged, lanes);
             }
+        }
+
+        // Marquee selection box.
+        if let Drag::Marquee(m) = &self.drag
+            && m.active
+        {
+            let (x0, x1) = (g.x_of_secs(m.anchor_s), g.x_of_secs(m.cur_s));
+            let (y0, y1) = (g.window_y(m.anchor_y), g.window_y(m.cur_y));
+            let b = rect(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+            s.set_mask(Some(lanes));
+            s.rquad(b, with_alpha(c(theme::ACCENT), 0.14), 2.0, Some((with_alpha(c(theme::ACCENT), 0.85), 1.0)));
+            s.set_mask(None);
         }
 
         // Drag ghost + snap line.
