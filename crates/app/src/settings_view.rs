@@ -164,7 +164,7 @@ impl AppState {
 // Rendering
 // ----------------------------------------------------------------------
 
-fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool) -> Stateful<Div> {
+pub(crate) fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool) -> Stateful<Div> {
     div()
         .id(id)
         .px_2()
@@ -180,7 +180,7 @@ fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, active: bool) 
         .child(label.into())
 }
 
-fn section(title: &'static str) -> Div {
+pub(crate) fn section(title: &'static str) -> Div {
     div()
         .flex()
         .flex_col()
@@ -188,7 +188,7 @@ fn section(title: &'static str) -> Div {
         .child(div().text_xs().text_color(c(theme::TEXT_DIM)).child(title.to_uppercase()))
 }
 
-fn button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div> {
+pub(crate) fn button(id: &'static str, label: &'static str, primary: bool) -> Stateful<Div> {
     div()
         .id(id)
         .px_4()

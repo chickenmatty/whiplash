@@ -23,7 +23,8 @@ Everything here lives in `crates/timeline` and has no UI or I/O dependencies.
 ```
 Timeline { frame_rate, width, height, encoding, media: [Media], tracks: [Track] }
 Media    { id, name, info: MediaInfo { path, kind, duration_seconds, has_video,
-                                       has_audio, width, height, source_fps, has_alpha } }
+                                       has_audio, width, height, source_fps, has_alpha },
+           proxy?: Proxy { path, width, height } }
 Track    { id, name, muted, hidden, clips: [Clip] }          // index 0 = top layer
 Clip     { id, media, kind: video|audio|image, name,
            start, duration, source_in, linked_audio }        // all frames
@@ -119,6 +120,19 @@ JSON).
   defaults to H.264, CRF 18, AAC 192 kb/s in MP4. `Encoding::ffmpeg_args()`
   builds the codec arguments for the export (not implemented yet). Project
   files without the field load with the default.
+
+## Proxies
+
+`Media::proxy` records a smaller copy of a video source, used only for
+picture decoding (preview, thumbnails). It is attached with
+`Command::SetMediaProxy { media, proxy }` (`proxy: null` detaches it); only
+`video` media can have one. The document only *records* the proxy. Whether
+it is used is decided at playback time: if the file doesn't exist, the
+original is used. So deleting a proxy file never breaks a project.
+Project files without the field load as "no proxy".
+
+`ProxySize` is `{"scale": 0.5}` or `{"height": 540}`. `dimensions(w, h)`
+gives even sizes of at least 16 px and never upscales.
 
 ## Editor (undo / redo)
 

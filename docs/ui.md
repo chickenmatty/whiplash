@@ -13,6 +13,7 @@ The GPUI binary is `video-editor`. Usage: `video-editor [media files… | projec
 | `preview.rs` | Layered compositing of visible tracks at the playhead |
 | `context_menu.rs` | Right-click overlay menus |
 | `settings_view.rs` | Project Settings sheet |
+| `proxies.rs` | Generate Proxies dialog, background proxy job, proxy-or-original resolver |
 | `control.rs` | Unix-socket control server |
 | `images.rs` | `Arc<RenderImage>` cache per decoded frame, freed with `cx.drop_image` |
 | `theme.rs` | Colours and layout constants |
@@ -50,6 +51,7 @@ clips get a white outline; the selected track's lane is tinted.
 | Import | `Cmd I`, File > Import, drag and drop, or CLI args |
 | Project | `Cmd S` save, `Cmd Shift S` save as, `Cmd O` open |
 | Settings | `Cmd ,`, File > Project Settings…, or click the fps label |
+| Proxies | File > Generate Proxies… (3/4, 1/2, 1/4, or a custom height in px). Progress and Cancel appear in the status bar; File > Cancel Proxy Generation also stops it. Clips playing from a proxy show `PROXY` in their label. |
 | Undo / redo | `Cmd Z` / `Cmd Shift Z` |
 | New track | `Cmd T` or "+ Track" |
 
@@ -68,8 +70,9 @@ clips get a white outline; the selected track's lane is tinted.
   status bar shows the reason.
 * **Marquee** corners are stored in content coordinates (seconds, y from
   track 0), so the box stays anchored while the view auto-scrolls.
-* **Key contexts:** editor shortcuts are bound with `!ProjectSettings`, so the
-  settings sheet's fields receive digits, Backspace and Escape. GPUI resolves
+* **Key contexts:** editor shortcuts are bound with
+  `!ProjectSettings && !ProxyDialog`, so the dialogs' fields receive digits,
+  Backspace and Escape. GPUI resolves
   key bindings *before* key-down listeners. A new text-entry surface needs its
   own key context, added to that predicate.
 * **Playhead and frame rate:** `AppState` remembers which rate the playhead
@@ -78,5 +81,11 @@ clips get a white outline; the selected track's lane is tinted.
 * **Media readiness:** media callbacks send on a bounded(1) channel. A
   foreground task drains it and calls `cx.notify()`, so a burst of callbacks
   causes one redraw.
+* **Proxies:** preview frames and thumbnails ask `ProxyResolver::picture_path`
+  for the file to decode. It returns the proxy only if the file exists, and
+  caches that check for 1 s, so a deleted proxy falls back to the original
+  within a second. Waveforms and audio always use the original. The job runs
+  on its own thread and attaches each finished proxy with
+  `Command::SetMediaProxy` (one undo step per file).
 * **Robustness:** media services are created lazily, and a panic while
   creating one disables that feature instead of crashing the app.

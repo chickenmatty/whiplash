@@ -77,6 +77,10 @@ pub fn summary(tl: &Timeline, session: Option<&SessionState>) -> String {
                 if m.info.has_alpha { "yes" } else { "no" },
                 m.info.path.display()
             );
+            if let Some(p) = &m.proxy {
+                let state = if p.path.is_file() { "" } else { " (missing: using original)" };
+                let _ = writeln!(o, "         proxy {}x{} {}{state}", p.width, p.height, p.path.display());
+            }
         }
     }
 

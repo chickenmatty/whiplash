@@ -167,6 +167,11 @@ pub struct AppState {
     /// Frame rate `playhead` is expressed in; when the document's rate
     /// changes (settings, undo, load) the playhead is converted.
     playhead_rate: timeline::FrameRate,
+    /// Picks proxy-or-original for picture decoding.
+    pub proxies: crate::proxies::ProxyResolver,
+    pub proxy_job: Option<crate::proxies::ProxyJob>,
+    pub proxy_dialog: Option<crate::proxies::ProxyDraft>,
+    pub proxy_focus: FocusHandle,
     _tasks: Vec<Task<()>>,
 }
 
@@ -216,6 +221,10 @@ impl AppState {
             settings: None,
             settings_focus: cx.focus_handle(),
             playhead_rate: Timeline::default().frame_rate,
+            proxies: Default::default(),
+            proxy_job: None,
+            proxy_dialog: None,
+            proxy_focus: cx.focus_handle(),
             _tasks: vec![ready_task, control_task],
         }
     }
@@ -850,6 +859,7 @@ impl AppState {
             revision: self.editor.revision(),
             can_undo: self.editor.can_undo(),
             can_redo: self.editor.can_redo(),
+            proxy_job: self.proxy_job.as_ref().map(|j| j.status.clone()),
         }
     }
 }

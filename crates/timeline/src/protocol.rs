@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, Outcome};
-use crate::model::{ClipId, TrackId};
+use crate::model::{ClipId, MediaId, ProxySize, TrackId};
 use crate::time::Frame;
 use crate::timeline::Timeline;
 
@@ -58,6 +58,15 @@ pub enum Request {
     Load { path: PathBuf },
     /// Set the timeline zoom in pixels per second.
     Zoom { pixels_per_second: f64 },
+    /// Start generating proxies in the background (`media` defaults to every
+    /// video in the project). Progress is reported in `SessionState::proxy_job`.
+    GenerateProxies {
+        size: ProxySize,
+        #[serde(default)]
+        media: Option<Vec<MediaId>>,
+    },
+    /// Stop a running proxy job (finished proxies are kept).
+    CancelProxies,
 }
 
 fn yes() -> bool {
@@ -75,6 +84,21 @@ pub struct SessionState {
     pub revision: u64,
     pub can_undo: bool,
     pub can_redo: bool,
+    /// Running proxy generation, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_job: Option<ProxyJobStatus>,
+}
+
+/// Progress of a background proxy job.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProxyJobStatus {
+    /// Files finished (or skipped) so far.
+    pub done: usize,
+    pub total: usize,
+    /// File being encoded now.
+    pub current: Option<String>,
+    /// Progress of the current file, 0..=1.
+    pub progress: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -57,8 +57,12 @@ enable GPUI's `runtime_shaders` feature in `crates/app/Cargo.toml`.
    `docs/control-protocol.md` and the tests in `crates/timeline/tests/json.rs`
    in sync. Add fields with `#[serde(default)]` so old project files still load.
 8. **Keyboard:** GPUI resolves key bindings before key-down listeners. Editor
-   shortcuts are scoped with `!ProjectSettings`; a new text-entry surface
-   needs its own key context, added to that predicate.
+   shortcuts are scoped with `!ProjectSettings && !ProxyDialog`
+   (`EDITOR_CONTEXT` in `main.rs`); a new text-entry surface needs its own
+   key context, added to that predicate.
+9. **Pictures decode from `ProxyResolver::picture_path`**, never from
+   `media.info.path` directly, so proxies are used when present and deleted
+   proxies fall back to the original. Audio always uses the original.
 
 ## Working with the running app
 

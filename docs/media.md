@@ -10,6 +10,7 @@ decodes still images in-process with the `image` crate.
 | `frames.rs` | `FrameServer`: preview frames with streaming decoders |
 | `thumbs.rs` | `Thumbnailer`: filmstrip thumbnails and waveform peaks |
 | `audio.rs` | `AudioEngine`: cpal output, mixing, master clock |
+| `proxy.rs` | `generate_proxy`, `proxy_path`: proxy encoding |
 | `still.rs` | Still-image loading and fitting |
 | `cache.rs` | Byte-bounded LRU cache |
 | `ffmpeg.rs` | Process spawning, binary lookup, child cleanup |
@@ -64,6 +65,21 @@ about 2 ms, seek about 150 ms. 30 fps playback dropped no frames.
   zoom, where every frame cell must show its own picture.
 * `waveform(path, seconds_per_bucket)` decodes audio once to 8 kHz mono f32,
   then caches peaks per bucket size. Sources without audio return `None`.
+
+## Proxies (`proxy.rs`)
+
+* `proxy_path(original, w, h)` is `<dir>/Proxies/<stem>_<w>x<h>.mov`.
+* `generate_proxy(src, dst, w, h, has_alpha, duration_s, cancel, progress)`
+  encodes ProRes 422 Proxy, or ProRes 4444 for sources with alpha. Every
+  frame is a keyframe, so seeking is cheap.
+  * Timing: frames pass through 1:1 (`-fps_mode passthrough`), so proxy
+    frame N is source frame N. A test checks this.
+  * Video only: audio always plays from the original.
+  * The file is written as `<name>.partial.mov` and renamed when complete,
+    so a cancelled or failed encode never leaves a file that could be picked
+    up for playback.
+  * Progress comes from `ffmpeg -progress`; setting the `cancel` flag kills
+    ffmpeg.
 
 ## Audio (`AudioEngine`)
 

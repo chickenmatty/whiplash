@@ -1260,6 +1260,10 @@ impl AppState {
         let Ok(media) = self.timeline().media(clip.media).cloned() else {
             return;
         };
+        // Thumbnails come from the proxy when one exists; waveforms always
+        // from the original (proxies have no audio).
+        let pic_path = self.proxies.picture_path(&media);
+        let on_proxy = self.proxies.active(&media).is_some();
         let path = media.info.path.clone();
 
         s.set_mask(Some(mask));
@@ -1328,7 +1332,7 @@ impl AppState {
             }
             for (cell, img_rect, secs, exact) in requests {
                 let thumb = self.media.thumbnailer().and_then(|t| {
-                    if exact { t.thumbnail_exact(&path, secs) } else { t.thumbnail(&path, secs) }
+                    if exact { t.thumbnail_exact(&pic_path, secs) } else { t.thumbnail(&pic_path, secs) }
                 });
                 let cell_mask = cell.intersect(&pic_area);
                 s.set_mask(Some(cell_mask));
@@ -1428,7 +1432,8 @@ impl AppState {
             ClipKind::Audio => "A",
             ClipKind::Image => "IMG",
         };
-        let label = format!("{}  ·  {}  ·  {}f", clip.name, kind, clip.duration);
+        let proxy_tag = if on_proxy && clip.kind == ClipKind::Video { "  ·  PROXY" } else { "" };
+        let label = format!("{}  ·  {}  ·  {}f{proxy_tag}", clip.name, kind, clip.duration);
         s.text(
             lx,
             y + 2.5,

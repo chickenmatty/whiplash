@@ -27,12 +27,14 @@ mod cache;
 mod ffmpeg;
 mod frames;
 mod probe;
+mod proxy;
 mod still;
 mod thumbs;
 
 pub use ffmpeg::{ffmpeg_path, ffprobe_path};
 pub use frames::{FRAME_CACHE_BYTES, READ_AHEAD_S, STREAM_WINDOW_S};
 pub use probe::{has_image_extension, is_image};
+pub use proxy::{PROXY_DIR, generate_proxy, proxy_path};
 pub use still::fit_size;
 pub use thumbs::{THUMB_QUANTUM_S, WAVEFORM_RATE};
 

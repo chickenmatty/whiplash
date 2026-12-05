@@ -232,6 +232,17 @@ fn handle(
             Ok(()) => Response::ok(),
             Err(e) => Response::error(e),
         },
+        Request::GenerateProxies { size, media } => match state.start_proxy_job(size, media, cx) {
+            Ok(n) => Response::outcome(timeline::Outcome::Count { count: n }),
+            Err(e) => Response::error(e),
+        },
+        Request::CancelProxies => {
+            if state.cancel_proxy_job(cx) {
+                Response::ok()
+            } else {
+                Response::error("no proxy job is running")
+            }
+        }
         Request::Zoom { pixels_per_second } => {
             if !(pixels_per_second.is_finite() && pixels_per_second > 0.0) {
                 return Response::error("pixels_per_second must be a positive number");

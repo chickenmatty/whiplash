@@ -207,7 +207,7 @@ impl Timeline {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| format!("media {id}"));
-        self.media.push(Media { id, name, info });
+        self.media.push(Media { id, name, info, proxy: None });
         id
     }
 
@@ -238,6 +238,21 @@ impl Timeline {
 
     pub fn set_track_muted(&mut self, id: TrackId, muted: bool) -> EditResult<()> {
         self.track_mut(id)?.muted = muted;
+        Ok(())
+    }
+
+    /// Attaches (or with `None` detaches) a proxy to a video media item.
+    pub fn set_media_proxy(&mut self, media: MediaId, proxy: Option<Proxy>) -> EditResult<()> {
+        let m = self.media.iter_mut().find(|m| m.id == media).ok_or(EditError::MediaNotFound(media))?;
+        if proxy.is_some() && m.info.kind != MediaKind::Video {
+            return Err(EditError::Invalid(format!("media {media} is not a video; only videos have proxies")));
+        }
+        if let Some(p) = &proxy {
+            if p.width == 0 || p.height == 0 {
+                return Err(EditError::Invalid("proxy size must be positive".into()));
+            }
+        }
+        m.proxy = proxy;
         Ok(())
     }
 

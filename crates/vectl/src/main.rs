@@ -179,6 +179,20 @@ enum Cmd {
     Load { path: PathBuf },
     /// Set the timeline zoom in pixels per second (live only).
     Zoom { pixels_per_second: f64 },
+    /// Generate proxies for the project's videos (background job in the live
+    /// app; synchronous with --project). Size: --scale 0.75|0.5|0.25|… or
+    /// --height PX. Use --cancel to stop a running live job.
+    Proxies {
+        #[arg(long, conflicts_with_all = ["height", "cancel"])]
+        scale: Option<f64>,
+        #[arg(long, conflicts_with = "cancel")]
+        height: Option<u32>,
+        /// Only these media ids (default: every video).
+        #[arg(long, num_args = 1..)]
+        media: Vec<u64>,
+        #[arg(long)]
+        cancel: bool,
+    },
     /// Send raw Request JSON, e.g. '{"req":"edit","command":{"op":"delete_all_gaps"}}'.
     /// Use `-` to read one request per line from stdin.
     Raw { json: String },
@@ -368,6 +382,21 @@ fn build(cmd: Cmd, backend: &mut Backend) -> Result<Vec<Request>> {
                 bail!("zoom must be a positive number of pixels per second");
             }
             Request::Zoom { pixels_per_second }
+        }
+        Cmd::Proxies { cancel: true, .. } => Request::CancelProxies,
+        Cmd::Proxies { scale, height, media, .. } => {
+            let size = match (scale, height) {
+                (Some(s), None) => timeline::ProxySize::Scale(s),
+                (None, Some(h)) => timeline::ProxySize::Height(h),
+                _ => bail!("give --scale (e.g. 0.5) or --height (e.g. 540)"),
+            };
+            if size.dimensions(1920, 1080).is_none() {
+                bail!("invalid proxy size");
+            }
+            Request::GenerateProxies {
+                size,
+                media: (!media.is_empty()).then(|| media.into_iter().map(MediaId).collect()),
+            }
         }
         Cmd::Raw { json } => serde_json::from_str(&json).context("invalid request JSON")?,
     };

@@ -62,6 +62,47 @@ pub struct Media {
     pub id: MediaId,
     pub name: String,
     pub info: MediaInfo,
+    /// Smaller copy used for preview and thumbnails. Playback falls back to
+    /// `info.path` whenever the proxy file does not exist (e.g. deleted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Proxy>,
+}
+
+/// A proxy (low-resolution, edit-friendly) version of a video source. It has
+/// the same frames and timing as the original, only smaller.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proxy {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Requested proxy size: a fraction of the source (`{"scale":0.5}`) or a
+/// target height in pixels with the width following the aspect ratio
+/// (`{"height":540}`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxySize {
+    Scale(f64),
+    Height(u32),
+}
+
+impl ProxySize {
+    /// Proxy dimensions for a `width x height` source: even numbers, at
+    /// least 16 px, never larger than the source. `None` if the request is
+    /// not sensible (non-positive scale, zero height, unknown source size).
+    pub fn dimensions(self, width: u32, height: u32) -> Option<(u32, u32)> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let s = match self {
+            ProxySize::Scale(s) if s.is_finite() && s > 0.0 => s.min(1.0),
+            ProxySize::Height(h) if h > 0 => (h as f64 / height as f64).min(1.0),
+            _ => return None,
+        };
+        let even = |v: f64| (((v / 2.0).round() as u32) * 2).max(16);
+        Some((even(width as f64 * s).min(width), even(height as f64 * s).min(height)))
+    }
 }
 
 /// The kind of a clip on the timeline.

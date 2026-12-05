@@ -34,6 +34,8 @@ vectl state --summary
 | Select | `{"req":"select","clips":[3,7]}` | `[]` clears the selection; unknown ids are an error. |
 | Save / Load | `{"req":"save","path":"/abs/p.vproj"}` | Use absolute paths: the app's working directory isn't yours. |
 | Zoom | `{"req":"zoom","pixels_per_second":240}` | Clamped to the valid range; `state` reports the value actually used. |
+| Generate proxies | `{"req":"generate_proxies","size":{"scale":0.5},"media":[1,4]}` | Starts a background job and returns `count` (files queued). `size` is `{"scale":f}` or `{"height":px}`; `media` defaults to every video. Progress is in `session.proxy_job`. Existing proxy files of the same size are reused. |
+| Cancel proxies | `{"req":"cancel_proxies"}` | Stops the job; finished proxies are kept. Error if no job is running. |
 
 ## Commands
 
@@ -58,6 +60,7 @@ All frame values are integers at the project frame rate (see
 {"op":"delete_gap","track":2,"frame":185}
 {"op":"delete_all_gaps_in_track","track":2}
 {"op":"delete_all_gaps"}
+{"op":"set_media_proxy","media":1,"proxy":{"path":"/m/Proxies/a_960x540.mov","width":960,"height":540}}
 {"op":"set_project_settings","width":1280,"height":720,"frame_rate":{"num":25,"den":1},
  "encoding":{"video_codec":"h264","quality":"high","audio_bitrate_kbps":192}}
 {"op":"batch","commands":[{…},{…}]}
@@ -90,7 +93,7 @@ In `add_clip`, `source_in` and `duration` are optional. In
 
 `SessionState` holds live state that isn't part of the document: `playhead`,
 `playing`, `selected_clips`, `selected_track`, `pixels_per_second`,
-`revision`, `can_undo`, `can_redo`.
+`revision`, `can_undo`, `can_redo`, and `proxy_job` (`{done, total, current, progress}` while proxies are being generated).
 
 ## Typical agent workflow
 

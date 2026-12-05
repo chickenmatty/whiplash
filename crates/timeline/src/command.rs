@@ -51,6 +51,8 @@ pub enum Command {
         #[serde(flatten)]
         change: crate::settings::SettingsChange,
     },
+    /// Attach a proxy file to a video media item (`null` detaches it).
+    SetMediaProxy { media: MediaId, #[serde(default)] proxy: Option<Proxy> },
     /// Apply several commands atomically (all or nothing, one undo step).
     Batch { commands: Vec<Command> },
 }
@@ -124,6 +126,10 @@ impl Command {
             DeleteGap { track, frame } => Outcome::Gap { gap: tl.delete_gap(*track, *frame)? },
             DeleteAllGapsInTrack { track } => Outcome::Count { count: tl.delete_all_gaps_in_track(*track)? },
             DeleteAllGaps => Outcome::Count { count: tl.delete_all_gaps() },
+            SetMediaProxy { media, proxy } => {
+                tl.set_media_proxy(*media, proxy.clone())?;
+                Outcome::None
+            }
             SetProjectSettings { change } => {
                 tl.apply_settings(*change)?;
                 Outcome::None

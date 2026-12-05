@@ -55,7 +55,7 @@ impl AppState {
                 continue;
             };
             wanted.push((
-                m.info.path.clone(),
+                self.proxies.picture_path(m),
                 clip.kind,
                 clip.source_frame_at(playhead),
             ));

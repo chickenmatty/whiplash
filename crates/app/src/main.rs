@@ -10,6 +10,7 @@
 //! * `preview`       — layered composite of all visible tracks at the playhead
 //! * `context_menu`  — right-click overlay menus
 //! * `settings_view` — Project Settings sheet (size, frame rate, encoding)
+//! * `proxies`       — proxy generation dialog/job and proxy-or-original resolution
 //! * `control`       — Unix-socket JSON control server
 //! * `images`        — `RenderImage` cache with GPU atlas eviction
 //! * `theme`         — colors and layout constants
@@ -18,6 +19,7 @@ mod context_menu;
 mod control;
 mod images;
 mod preview;
+mod proxies;
 mod ruler;
 mod settings_view;
 mod state;
@@ -60,12 +62,14 @@ actions!(
         ToggleCheckerboard,
         SelectAll,
         OpenProjectSettings,
+        GenerateProxies,
+        CancelProxyGeneration,
     ]
 );
 
 /// Editor shortcuts are disabled while the Project Settings sheet has focus
 /// (it needs digits, Backspace, Escape, … for its own fields).
-const EDITOR_CONTEXT: &str = "!ProjectSettings";
+const EDITOR_CONTEXT: &str = "!ProjectSettings && !ProxyDialog";
 
 fn key_bindings() -> Vec<KeyBinding> {
     vec![
@@ -116,6 +120,9 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Open Project…", OpenProject),
                 MenuItem::action("Save Project", SaveProject),
                 MenuItem::action("Save Project As…", SaveProjectAs),
+                MenuItem::separator(),
+                MenuItem::action("Generate Proxies…", GenerateProxies),
+                MenuItem::action("Cancel Proxy Generation", CancelProxyGeneration),
                 MenuItem::separator(),
                 MenuItem::action("Project Settings…", OpenProjectSettings),
             ],
@@ -344,6 +351,7 @@ impl AppState {
                     })
                     .child(msg),
             )
+            .children(proxies::render_job_status(self, cx))
             .when(self.pending_imports > 0, |d| {
                 d.child(
                     div()
@@ -373,6 +381,7 @@ impl Render for AppState {
         let timeline = self.render_timeline(window, cx);
         let menu = context_menu::render_context_menu(self, window, cx);
         let settings = settings_view::render_settings(self, cx);
+        let proxy_dialog = proxies::render_proxy_dialog(self, cx);
 
         div()
             .id("root")
@@ -387,6 +396,14 @@ impl Render for AppState {
             .font_family(".SystemUIFont")
             .on_action(cx.listener(|this, _: &OpenProjectSettings, window, cx| {
                 this.open_settings(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GenerateProxies, window, cx| {
+                this.open_proxy_dialog(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CancelProxyGeneration, _, cx| {
+                if !this.cancel_proxy_job(cx) {
+                    this.info("No proxy generation is running", cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &Import, _, cx| this.prompt_import(cx)))
             .on_action(cx.listener(|this, _: &OpenProject, _, cx| this.prompt_open(cx)))
@@ -461,6 +478,7 @@ impl Render for AppState {
             .child(timeline)
             .children(menu)
             .children(settings)
+            .children(proxy_dialog)
     }
 }
 
