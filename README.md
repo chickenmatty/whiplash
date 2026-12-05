@@ -42,6 +42,7 @@ cargo run -p video-editor --release -- my_project.vproj
 | Undo / redo | Cmd+Z / Cmd+Shift+Z |
 | New track | Cmd+T or "+ Track" |
 | Save / open project | Cmd+S / Cmd+O (`.vproj` JSON) |
+| Project settings (size, fps, encoding) | Cmd+, , File > Project Settings…, or click the fps/size label in the status bar |
 
 ## Programmatic control
 
@@ -58,6 +59,7 @@ $V separate-audio 3
 $V move 5 --track 8 --start 2.5s        # frames, "2.5s" or HH:MM:SS:FF
 $V trim-end 5 00:00:04:00
 $V delete-gaps --track 2
+$V settings --width 1280 --height 720 --rate 25   # re-times clips; no args prints settings
 $V raw '{"req":"edit","command":{"op":"split_clip","clip":3,"at":90}}'
 $V --project edit.vproj import clip.mp4 # offline: edit a project file directly
 ```

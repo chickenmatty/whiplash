@@ -44,6 +44,13 @@ pub enum Command {
     DeleteGap { track: TrackId, frame: Frame },
     DeleteAllGapsInTrack { track: TrackId },
     DeleteAllGaps,
+    /// Change canvas size, frame rate and/or export encoding. Changing the
+    /// frame rate re-times every clip (see `settings` module).
+    /// `{"op":"set_project_settings","width":1280,"frame_rate":{"num":25,"den":1}}`
+    SetProjectSettings {
+        #[serde(flatten)]
+        change: crate::settings::SettingsChange,
+    },
     /// Apply several commands atomically (all or nothing, one undo step).
     Batch { commands: Vec<Command> },
 }
@@ -117,6 +124,10 @@ impl Command {
             DeleteGap { track, frame } => Outcome::Gap { gap: tl.delete_gap(*track, *frame)? },
             DeleteAllGapsInTrack { track } => Outcome::Count { count: tl.delete_all_gaps_in_track(*track)? },
             DeleteAllGaps => Outcome::Count { count: tl.delete_all_gaps() },
+            SetProjectSettings { change } => {
+                tl.apply_settings(*change)?;
+                Outcome::None
+            }
             Batch { commands } => {
                 let mut scratch = tl.clone();
                 let mut outcomes = Vec::with_capacity(commands.len());

@@ -161,6 +161,12 @@ pub struct AppState {
     pub tl_bounds: Bounds<Pixels>,
     pub checkerboard: bool,
     pub pending_imports: usize,
+    /// Open Project Settings sheet (unsaved draft), if any.
+    pub settings: Option<crate::settings_view::SettingsDraft>,
+    pub settings_focus: FocusHandle,
+    /// Frame rate `playhead` is expressed in; when the document's rate
+    /// changes (settings, undo, load) the playhead is converted.
+    playhead_rate: timeline::FrameRate,
     _tasks: Vec<Task<()>>,
 }
 
@@ -207,6 +213,9 @@ impl AppState {
             tl_bounds: Bounds::default(),
             checkerboard: true,
             pending_imports: 0,
+            settings: None,
+            settings_focus: cx.focus_handle(),
+            playhead_rate: Timeline::default().frame_rate,
             _tasks: vec![ready_task, control_task],
         }
     }
@@ -295,6 +304,14 @@ impl AppState {
 
     /// Keeps session state consistent with the document after any change.
     fn after_document_change(&mut self, cx: &mut Context<Self>) {
+        let rate = self.editor.timeline().frame_rate;
+        if rate != self.playhead_rate {
+            self.playhead = timeline::settings::convert_frame(self.playhead, self.playhead_rate, rate);
+            self.playhead_rate = rate;
+            if let Drag::Clip(_) = self.drag {
+                self.drag = Drag::None;
+            }
+        }
         let tl = self.editor.timeline();
         self.selected_clips.retain(|id| tl.clip(*id).is_ok());
         if let Some(t) = self.selected_track {

@@ -36,10 +36,15 @@ impl Backend {
     }
 
     pub fn frame_rate(&mut self) -> Result<FrameRate> {
+        Ok(self.timeline()?.frame_rate)
+    }
+
+    /// Current document (fetched from the app in live mode).
+    pub fn timeline(&mut self) -> Result<timeline::Timeline> {
         match self {
-            Backend::Offline(o) => Ok(o.editor.timeline().frame_rate),
+            Backend::Offline(o) => Ok(o.editor.timeline().clone()),
             Backend::Live(l) => match l.send(&Request::State)? {
-                Response::State { timeline, .. } => Ok(timeline.frame_rate),
+                Response::State { timeline, .. } => Ok(*timeline),
                 Response::Error { message } => bail!("could not fetch the project frame rate: {message}"),
                 other => bail!("unexpected reply to state request: {other:?}"),
             },

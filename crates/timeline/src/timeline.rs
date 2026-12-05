@@ -54,6 +54,9 @@ pub struct Timeline {
     /// Output canvas size used by the preview.
     pub width: u32,
     pub height: u32,
+    /// Export encoding (defaults to H.264 / AAC in MP4).
+    #[serde(default)]
+    pub encoding: crate::settings::Encoding,
     pub media: Vec<Media>,
     /// Index 0 is the top track (top-most compositing layer).
     pub tracks: Vec<Track>,
@@ -72,7 +75,7 @@ impl Default for Timeline {
 
 impl Timeline {
     pub fn new(frame_rate: FrameRate, width: u32, height: u32) -> Self {
-        Self { frame_rate, width, height, media: Vec::new(), tracks: Vec::new(), next_id: 1 }
+        Self { frame_rate, width, height, encoding: Default::default(), media: Vec::new(), tracks: Vec::new(), next_id: 1 }
     }
 
     /// Makes sure the id counter is past every media/track/clip id in the

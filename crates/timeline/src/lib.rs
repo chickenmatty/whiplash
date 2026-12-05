@@ -13,11 +13,13 @@
 pub mod command;
 pub mod model;
 pub mod protocol;
+pub mod settings;
 pub mod time;
 pub mod timeline;
 
 pub use command::{Command, Editor, Outcome};
 pub use model::*;
 pub use protocol::{Request, Response, SessionState};
+pub use settings::{Encoding, Quality, SettingsChange, VideoCodec, FRAME_RATE_PRESETS};
 pub use time::{Frame, FrameRate};
 pub use timeline::{EditError, EditResult, Timeline, DEFAULT_IMAGE_SECONDS};

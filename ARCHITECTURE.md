@@ -56,6 +56,24 @@ Dependency direction: `app → media → timeline`, `vectl → media → timelin
   clips stay inside their source. Every operation validates before it
   mutates, so a failed edit is a no-op.
 
+## Project settings (`timeline::settings`)
+
+`Timeline` holds `width`, `height`, `frame_rate` and `encoding`. All of them
+change through `Command::SetProjectSettings { width?, height?, frame_rate?, encoding? }`,
+so a change is one undo step and is validated atomically. Width and height
+must be even and between 16 and 8192 px. The frame rate must be between 1 and
+240 fps.
+
+* **Changing the frame rate re-times the document.** Clip edges and source
+  in-points are converted through seconds and rounded to the nearest new
+  frame. Each track is then fixed up so clips keep their order, never
+  overlap, last at least one frame and stay inside their source. The app
+  converts the playhead the same way, including on undo and load.
+* **Encoding** (`Encoding`) defaults to H.264, high quality (CRF 18), AAC
+  192 kb/s in MP4. H.265 and ProRes 422 HQ are the alternatives.
+  `Encoding::ffmpeg_args()` gives the ffmpeg codec arguments for the future
+  export. Older project files without the field load with the default.
+
 ## Editing API
 
 `timeline::Timeline` methods: `add_media`, `add_track`, `remove_track`,

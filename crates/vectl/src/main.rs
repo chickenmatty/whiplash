@@ -137,6 +137,30 @@ enum Cmd {
         #[arg(long)]
         track: Option<u64>,
     },
+    /// Show or change project settings: canvas size, frame rate, export
+    /// encoding. With no options, prints the current settings. Changing the
+    /// frame rate re-times all clips (positions kept in seconds).
+    Settings {
+        #[arg(long)]
+        width: Option<u32>,
+        #[arg(long)]
+        height: Option<u32>,
+        /// New frame rate (`25`, `29.97`, `30000/1001`).
+        #[arg(long, value_name = "RATE")]
+        rate: Option<String>,
+        /// Export video codec.
+        #[arg(long, value_parser = ["h264", "h265", "prores"])]
+        codec: Option<String>,
+        /// Export quality preset (H.264/H.265).
+        #[arg(long, value_parser = ["high", "medium", "low"])]
+        quality: Option<String>,
+        /// AAC audio bitrate in kb/s.
+        #[arg(long, value_name = "KBPS")]
+        audio_kbps: Option<u32>,
+        /// Reset the export encoding to the default (H.264, high, AAC 192).
+        #[arg(long, conflicts_with_all = ["codec", "quality", "audio_kbps"])]
+        default_encoding: bool,
+    },
     /// Undo the last edit (live only).
     Undo,
     /// Redo (live only).
@@ -287,6 +311,50 @@ fn build(cmd: Cmd, backend: &mut Backend) -> Result<Vec<Request>> {
         Cmd::DeleteGap { track, frame } => edit(Command::DeleteGap { track: TrackId(track), frame: fr(frame)? }),
         Cmd::DeleteGaps { track: Some(t) } => edit(Command::DeleteAllGapsInTrack { track: TrackId(t) }),
         Cmd::DeleteGaps { track: None } => edit(Command::DeleteAllGaps),
+        Cmd::Settings { width, height, rate, codec, quality, audio_kbps, default_encoding } => {
+            let tl = backend.timeline()?;
+            let frame_rate = rate.as_deref().map(frames::parse_rate).transpose().context("--rate")?;
+            let mut enc = tl.encoding;
+            if default_encoding {
+                enc = timeline::Encoding::default();
+            }
+            if let Some(c) = codec {
+                enc.video_codec = match c.as_str() {
+                    "h265" => timeline::VideoCodec::H265,
+                    "prores" => timeline::VideoCodec::ProRes,
+                    _ => timeline::VideoCodec::H264,
+                };
+            }
+            if let Some(q) = quality {
+                enc.quality = match q.as_str() {
+                    "medium" => timeline::Quality::Medium,
+                    "low" => timeline::Quality::Low,
+                    _ => timeline::Quality::High,
+                };
+            }
+            if let Some(k) = audio_kbps {
+                enc.audio_bitrate_kbps = k;
+            }
+            let change = timeline::SettingsChange {
+                width,
+                height,
+                frame_rate,
+                encoding: (enc != tl.encoding).then_some(enc),
+            };
+            if change == timeline::SettingsChange::default() {
+                println!(
+                    "{}x{} @ {}/{} fps ({:.3})\nencoding: {}",
+                    tl.width,
+                    tl.height,
+                    tl.frame_rate.num,
+                    tl.frame_rate.den,
+                    tl.frame_rate.as_f64(),
+                    tl.encoding.summary()
+                );
+                return Ok(Vec::new());
+            }
+            edit(Command::SetProjectSettings { change })
+        }
         Cmd::Undo => Request::Undo,
         Cmd::Redo => Request::Redo,
         Cmd::Seek { frame } => Request::Seek { frame: fr(frame)? },

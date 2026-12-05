@@ -35,6 +35,7 @@ pub fn summary(tl: &Timeline, session: Option<&SessionState>) -> String {
         tl.duration(),
         tc(tl.duration())
     );
+    let _ = writeln!(o, "Encoding: {}", tl.encoding.summary());
     if let Some(s) = session {
         let sel: Vec<String> = s.selected_clips.iter().map(|c| c.to_string()).collect();
         let _ = writeln!(

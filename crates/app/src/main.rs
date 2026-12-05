@@ -9,6 +9,7 @@
 //! * `ruler`         — adaptive tick step selection and labels
 //! * `preview`       — layered composite of all visible tracks at the playhead
 //! * `context_menu`  — right-click overlay menus
+//! * `settings_view` — Project Settings sheet (size, frame rate, encoding)
 //! * `control`       — Unix-socket JSON control server
 //! * `images`        — `RenderImage` cache with GPU atlas eviction
 //! * `theme`         — colors and layout constants
@@ -18,6 +19,7 @@ mod control;
 mod images;
 mod preview;
 mod ruler;
+mod settings_view;
 mod state;
 mod theme;
 mod timeline_view;
@@ -57,36 +59,42 @@ actions!(
         Escape,
         ToggleCheckerboard,
         SelectAll,
+        OpenProjectSettings,
     ]
 );
+
+/// Editor shortcuts are disabled while the Project Settings sheet has focus
+/// (it needs digits, Backspace, Escape, … for its own fields).
+const EDITOR_CONTEXT: &str = "!ProjectSettings";
 
 fn key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-i", Import, None),
-        KeyBinding::new("cmd-o", OpenProject, None),
-        KeyBinding::new("cmd-s", SaveProject, None),
-        KeyBinding::new("cmd-shift-s", SaveProjectAs, None),
-        KeyBinding::new("cmd-z", Undo, None),
-        KeyBinding::new("cmd-shift-z", Redo, None),
-        KeyBinding::new("delete", DeleteSelection, None),
-        KeyBinding::new("backspace", DeleteSelection, None),
-        KeyBinding::new("s", Split, None),
-        KeyBinding::new("cmd-k", Split, None),
-        KeyBinding::new("cmd-=", ZoomIn, None),
-        KeyBinding::new("cmd-+", ZoomIn, None),
-        KeyBinding::new("cmd--", ZoomOut, None),
-        KeyBinding::new("cmd-0", ZoomToFit, None),
-        KeyBinding::new("cmd-t", AddTrack, None),
-        KeyBinding::new("space", PlayPause, None),
-        KeyBinding::new("left", StepBack, None),
-        KeyBinding::new("right", StepForward, None),
-        KeyBinding::new("shift-left", StepBackSecond, None),
-        KeyBinding::new("shift-right", StepForwardSecond, None),
-        KeyBinding::new("home", GoToStart, None),
-        KeyBinding::new("end", GoToEnd, None),
-        KeyBinding::new("escape", Escape, None),
-        KeyBinding::new("cmd-a", SelectAll, None),
+        KeyBinding::new("cmd-i", Import, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-o", OpenProject, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-s", SaveProject, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-shift-s", SaveProjectAs, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-z", Undo, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-shift-z", Redo, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("delete", DeleteSelection, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("backspace", DeleteSelection, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("s", Split, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-k", Split, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-=", ZoomIn, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-+", ZoomIn, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd--", ZoomOut, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-0", ZoomToFit, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-t", AddTrack, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("space", PlayPause, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("left", StepBack, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("right", StepForward, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("shift-left", StepBackSecond, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("shift-right", StepForwardSecond, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("home", GoToStart, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("end", GoToEnd, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("escape", Escape, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-a", SelectAll, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-,", OpenProjectSettings, None),
     ]
 }
 
@@ -94,7 +102,11 @@ fn menus() -> Vec<Menu> {
     vec![
         Menu {
             name: "Video Editor".into(),
-            items: vec![MenuItem::action("Quit Video Editor", Quit)],
+            items: vec![
+                MenuItem::action("Project Settings…", OpenProjectSettings),
+                MenuItem::separator(),
+                MenuItem::action("Quit Video Editor", Quit),
+            ],
         },
         Menu {
             name: "File".into(),
@@ -104,6 +116,8 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Open Project…", OpenProject),
                 MenuItem::action("Save Project", SaveProject),
                 MenuItem::action("Save Project As…", SaveProjectAs),
+                MenuItem::separator(),
+                MenuItem::action("Project Settings…", OpenProjectSettings),
             ],
         },
         Menu {
@@ -295,7 +309,18 @@ impl AppState {
                     .text_color(c(theme::TEXT_DIM))
                     .child(format!("/ {}", fr.timecode(duration))),
             )
-            .child(div().text_color(c(theme::TEXT_DIM)).child(fps_label))
+            .child(
+                div()
+                    .id("fps-settings")
+                    .text_color(c(theme::TEXT_DIM))
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(c(theme::TEXT)))
+                    .child(format!("{fps_label} · {}×{}", tl.width, tl.height))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, window, cx| this.open_settings(window, cx)),
+                    ),
+            )
             .child(div().text_color(c(theme::TEXT_DIM)).child(zoom_label))
             .child(
                 button("checker", "Alpha grid".into(), self.checkerboard).on_mouse_down(
@@ -347,6 +372,7 @@ impl Render for AppState {
         let toolbar = self.render_toolbar(cx);
         let timeline = self.render_timeline(window, cx);
         let menu = context_menu::render_context_menu(self, window, cx);
+        let settings = settings_view::render_settings(self, cx);
 
         div()
             .id("root")
@@ -359,6 +385,9 @@ impl Render for AppState {
             .bg(c(theme::BG))
             .text_color(c(theme::TEXT))
             .font_family(".SystemUIFont")
+            .on_action(cx.listener(|this, _: &OpenProjectSettings, window, cx| {
+                this.open_settings(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &Import, _, cx| this.prompt_import(cx)))
             .on_action(cx.listener(|this, _: &OpenProject, _, cx| this.prompt_open(cx)))
             .on_action(cx.listener(|this, _: &SaveProject, _, cx| this.prompt_save(false, cx)))
@@ -431,6 +460,7 @@ impl Render for AppState {
             .child(toolbar)
             .child(timeline)
             .children(menu)
+            .children(settings)
     }
 }
 
