@@ -1,2 +1,16 @@
 /target
 .claude/
+
+# Test projects and generated media (keep only the committed samples/)
+*.vproj
+*.vproj.json
+Proxies/
+*.partial.mov
+/projects/
+/tmp/
+
+# OS / editor noise
+.DS_Store
+*.swp
+.idea/
+.vscode/
