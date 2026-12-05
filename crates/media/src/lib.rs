@@ -129,6 +129,12 @@ impl Thumbnailer {
         self.inner.thumbnail(path, seconds)
     }
 
+    /// Non-blocking thumbnail of the exact source frame at `seconds`
+    /// (no quantization). Use for frame-level timeline zoom.
+    pub fn thumbnail_exact(&self, path: &Path, seconds: f64) -> Option<Arc<VideoFrame>> {
+        self.inner.thumbnail_exact(path, seconds)
+    }
+
     /// Non-blocking waveform: peak amplitude (0..=1) per bucket, where bucket
     /// `i` covers source seconds `[i, i+1) * seconds_per_bucket`. Covers the
     /// whole source. Returns `None` until computed, and permanently for

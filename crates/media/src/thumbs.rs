@@ -110,11 +110,23 @@ impl Thumbs {
     }
 
     pub fn thumbnail(&self, path: &Path, seconds: f64) -> Option<Arc<VideoFrame>> {
-        // Images look the same at every time, so they share index 0.
+        let q = (seconds.max(0.0) / THUMB_QUANTUM_S).round() * THUMB_QUANTUM_S;
+        self.thumbnail_exact(path, q)
+    }
+
+    /// Like [`thumbnail`](Self::thumbnail) but without quantization: the
+    /// thumbnail shows the source frame at `seconds` (millisecond-keyed
+    /// cache). Used by the timeline at frame-level zoom, where every frame
+    /// cell must show its own picture.
+    pub fn thumbnail_exact(&self, path: &Path, seconds: f64) -> Option<Arc<VideoFrame>> {
+        // Cache index is in milliseconds. Images look the same at every
+        // time, so they share index 0.
         let index = if has_image_extension(path) || !seconds.is_finite() {
             0
         } else {
-            (seconds.max(0.0) / THUMB_QUANTUM_S).round() as i64
+            // Floor: ffmpeg returns the first frame with pts >= t, so t must not
+            // round past the wanted frame's timestamp.
+            (seconds.max(0.0) * 1000.0 + 1e-6).floor() as i64
         };
         let key = (path.to_path_buf(), index);
         let mut st = self.shared.lock();
@@ -202,7 +214,7 @@ impl Shared {
             };
             match job {
                 Job::Thumb(key) => {
-                    let result = self.make_thumb(&key.0, key.1 as f64 * THUMB_QUANTUM_S);
+                    let result = self.make_thumb(&key.0, key.1 as f64 / 1000.0);
                     let mut st = self.lock();
                     st.thumb_pending.remove(&key);
                     match result {

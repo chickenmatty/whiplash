@@ -1177,7 +1177,8 @@ impl AppState {
             let tile_w = (th * aspect).max(8.0);
             let pic_area = rect(x0, content_top, x1, pic_bottom).intersect(&mask);
             let ppf = g.px_per_frame() as f32;
-            let mut requests: Vec<(Bounds<Pixels>, Bounds<Pixels>, f64)> = Vec::new(); // (cell, image rect, source secs)
+            // (cell, image rect, source secs, exact frame?)
+            let mut requests: Vec<(Bounds<Pixels>, Bounds<Pixels>, f64, bool)> = Vec::new();
             if ppf >= 40.0 && clip.kind == ClipKind::Video {
                 let first = g.frame_floor(vx0).max(clip.start);
                 let last = g.frame_floor(vx1).min(clip.end() - 1);
@@ -1191,7 +1192,7 @@ impl AppState {
                         mid + tile_w / 2.0,
                         pic_bottom,
                     );
-                    requests.push((cell, img, fr.frame_to_seconds(clip.source_frame_at(f))));
+                    requests.push((cell, img, fr.frame_to_seconds(clip.source_frame_at(f)), true));
                 }
             } else {
                 let k0 = ((vx0 - x0) / tile_w).floor().max(0.0) as i64;
@@ -1207,14 +1208,13 @@ impl AppState {
                     } else {
                         fr.frame_to_seconds(clip.source_frame_at(f))
                     };
-                    requests.push((cell, img, secs));
+                    requests.push((cell, img, secs, false));
                 }
             }
-            for (cell, img_rect, secs) in requests {
-                let thumb = self
-                    .media
-                    .thumbnailer()
-                    .and_then(|t| t.thumbnail(&path, secs));
+            for (cell, img_rect, secs, exact) in requests {
+                let thumb = self.media.thumbnailer().and_then(|t| {
+                    if exact { t.thumbnail_exact(&path, secs) } else { t.thumbnail(&path, secs) }
+                });
                 let cell_mask = cell.intersect(&pic_area);
                 s.set_mask(Some(cell_mask));
                 match thumb {

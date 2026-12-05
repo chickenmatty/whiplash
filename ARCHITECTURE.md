@@ -90,7 +90,8 @@ offline to a project file. A `.vproj` file is the `Timeline` serialized as JSON.
 * `FrameServer` serves preview frames, non-blocking, through an LRU cache. A
   streaming ffmpeg decoder (`rawvideo bgra`) handles sequential playback.
   Seeks restart it.
-* `Thumbnailer`: filmstrip thumbnails and audio waveform peaks.
+* `Thumbnailer`: filmstrip thumbnails (quantized to 0.5 s), `thumbnail_exact`
+  for frame-level zoom (one real frame per cell), and audio waveform peaks.
 * `AudioEngine` (cpal) decodes sources to f32 PCM through ffmpeg, mixes the
   active `AudioSegment`s and exposes `position_s()` as the playback master
   clock.
