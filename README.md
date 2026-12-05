@@ -39,8 +39,8 @@ cargo run -p video-editor --release -- my_project.vproj
 | Split | S or Cmd+K at the playhead |
 | Delete clip | Delete / Backspace |
 | Separate audio | Right-click a linked video clip > Separate Audio |
-| Close a gap | Click the gap without dragging (only that track is affected) |
-| Remove gaps | Right-click a gap > Delete All Gaps / Delete All Gaps in This Track |
+| Close a gap | Click the gap to select it, then press `Delete` / `Backspace` (only that track is affected). `Esc` deselects. |
+| Remove gaps | Right-click a gap > Delete Gap / Delete All Gaps / Delete All Gaps in This Track |
 | Undo / redo | Cmd+Z / Cmd+Shift+Z |
 | New track | Cmd+T or "+ Track" |
 | Save / open project | Cmd+S / Cmd+O (`.vproj` JSON) |

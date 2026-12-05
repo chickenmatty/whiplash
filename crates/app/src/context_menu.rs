@@ -14,6 +14,7 @@ pub enum MenuAction {
     SeparateAudio(ClipId),
     SplitAtPlayhead(ClipId),
     DeleteClip(ClipId),
+    DeleteGap(timeline::Gap),
     DeleteAllGaps,
     DeleteAllGapsInTrack(TrackId),
     AddTrack(Option<usize>),
@@ -79,6 +80,7 @@ impl AppState {
                     self.selected_clips.retain(|c| *c != clip);
                 }
             }
+            MenuAction::DeleteGap(gap) => self.close_gap(gap, cx),
             MenuAction::DeleteAllGaps => {
                 if let Ok(timeline::Outcome::Count { count }) =
                     self.apply(Command::DeleteAllGaps, cx)

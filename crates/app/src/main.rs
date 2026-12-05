@@ -453,12 +453,16 @@ impl Render for AppState {
             .on_action(cx.listener(|this, _: &Escape, _, cx| {
                 this.close_context_menu(cx);
                 this.cancel_drag(cx);
+                if this.selected_gap.take().is_some() {
+                    cx.notify();
+                }
             }))
             .on_action(cx.listener(|this, _: &ToggleCheckerboard, _, cx| {
                 this.checkerboard = !this.checkerboard;
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                this.selected_gap = None;
                 this.selected_clips = this
                     .timeline()
                     .tracks

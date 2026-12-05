@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, Outcome};
-use crate::model::{ClipId, MediaId, ProxySize, TrackId};
+use crate::model::{ClipId, Gap, MediaId, ProxySize, TrackId};
 use crate::time::Frame;
 use crate::timeline::Timeline;
 
@@ -84,6 +84,9 @@ pub struct SessionState {
     pub playing: bool,
     pub selected_clips: Vec<ClipId>,
     pub selected_track: Option<TrackId>,
+    /// Gap selected in the UI (click a gap; Delete closes it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_gap: Option<Gap>,
     pub pixels_per_second: f64,
     pub revision: u64,
     pub can_undo: bool,

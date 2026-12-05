@@ -141,6 +141,9 @@ pub struct AppState {
     pub playing: bool,
     clock: Option<PlayClock>,
     pub selected_clips: Vec<ClipId>,
+    /// Gap selected by clicking it; Delete/Backspace or the context menu
+    /// closes it. Mutually exclusive with `selected_clips`.
+    pub selected_gap: Option<timeline::Gap>,
     pub selected_track: Option<TrackId>,
     /// Timeline zoom.
     pub pps: f64,
@@ -202,6 +205,7 @@ impl AppState {
             playing: false,
             clock: None,
             selected_clips: Vec::new(),
+            selected_gap: None,
             selected_track: None,
             pps: 100.0,
             scroll_x: 0.0,
@@ -323,6 +327,12 @@ impl AppState {
         }
         let tl = self.editor.timeline();
         self.selected_clips.retain(|id| tl.clip(*id).is_ok());
+        // A selected gap survives only if it still exists exactly.
+        if let Some(gap) = self.selected_gap {
+            if !tl.gaps(gap.track).unwrap_or_default().contains(&gap) {
+                self.selected_gap = None;
+            }
+        }
         if let Some(t) = self.selected_track {
             if tl.track(t).is_err() {
                 self.selected_track = None;
@@ -347,7 +357,23 @@ impl AppState {
     // Higher-level edits used by the UI
     // ------------------------------------------------------------------
 
+    /// Closes a gap: every later clip on its track shifts left.
+    pub fn close_gap(&mut self, gap: timeline::Gap, cx: &mut Context<Self>) {
+        if self.apply(Command::DeleteGap { track: gap.track, frame: gap.start }, cx).is_ok() {
+            self.selected_gap = None;
+            let fr = self.timeline().frame_rate;
+            self.info(
+                format!("Closed gap of {} frames ({:.2}s)", gap.len(), fr.frame_to_seconds(gap.len())),
+                cx,
+            );
+        }
+    }
+
     pub fn delete_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(gap) = self.selected_gap {
+            self.close_gap(gap, cx);
+            return;
+        }
         if self.selected_clips.is_empty() {
             self.info("No clips selected", cx);
             return;
@@ -598,6 +624,7 @@ impl AppState {
                 self.pause(cx);
                 self.project_path = Some(path.to_path_buf());
                 self.selected_clips.clear();
+                self.selected_gap = None;
                 self.selected_track = None;
                 self.playhead = 0;
                 self.scroll_x = 0.0;
@@ -854,6 +881,7 @@ impl AppState {
             playhead: self.playhead,
             playing: self.playing,
             selected_clips: self.selected_clips.clone(),
+            selected_gap: self.selected_gap,
             selected_track: self.selected_track,
             pixels_per_second: self.pps,
             revision: self.editor.revision(),

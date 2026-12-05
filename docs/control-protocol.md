@@ -92,7 +92,7 @@ In `add_clip`, `source_in` and `duration` are optional. In
 | `batch` | `outcomes` |
 
 `SessionState` holds live state that isn't part of the document: `playhead`,
-`playing`, `selected_clips`, `selected_track`, `pixels_per_second`,
+`playing`, `selected_clips`, `selected_track`, `selected_gap` (`{track, start, end}`, only present when a gap is selected), `pixels_per_second`,
 `revision`, `can_undo`, `can_redo`, and `proxy_job` while proxies are being generated: `{done, total, created, skipped, current, progress}`. `total` counts the files to encode, `created` those finished so far, `skipped` the videos that already had a proxy.
 
 ## Typical agent workflow

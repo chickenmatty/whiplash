@@ -222,6 +222,7 @@ fn handle(
                 state.selected_track = tl.clip_track(*first).ok().or(state.selected_track);
             }
             state.selected_clips = clips;
+            state.selected_gap = None;
             Response::ok()
         }
         Request::Save { path } => match state.save_project(&path, cx) {

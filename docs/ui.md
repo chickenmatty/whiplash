@@ -44,9 +44,10 @@ clips get a white outline; the selected track's lane is tinted.
 | Snap | always to whole frames; magnetically to clip edges and the playhead within 8 px (yellow line). Hold `Cmd` to turn the magnet off. |
 | Split | `S` or `Cmd K` at the playhead (selected clips, or the clip under the playhead on the selected track) |
 | Delete clips | `Delete` / `Backspace` |
-| Close a gap | click it (no drag) |
+| Select a gap | click it (no drag); it gets a white outline. `Esc`, clicking elsewhere, or selecting clips deselects it. |
+| Close a gap | select it, then `Delete` / `Backspace` (only that track shifts) |
 | Clip menu | right-click: Separate Audio (linked clips only), Split at Playhead, Delete Clip |
-| Gap menu | right-click: Delete All Gaps, Delete All Gaps in This Track |
+| Gap menu | right-click (also selects the gap): Delete Gap, Delete All Gaps, Delete All Gaps in This Track |
 | Empty lane menu | right-click: Add Track, Delete Track |
 | Import | `Cmd I`, File > Import, drag and drop, or CLI args |
 | Project | `Cmd S` save, `Cmd Shift S` save as, `Cmd O` open |

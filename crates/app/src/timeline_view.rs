@@ -447,6 +447,7 @@ impl AppState {
                 let Ok(c) = tl.clip(clip).cloned() else {
                     return;
                 };
+                self.selected_gap = None;
                 if ev.modifiers.shift {
                     if let Some(i) = self.selected_clips.iter().position(|x| *x == clip) {
                         self.selected_clips.remove(i);
@@ -499,6 +500,7 @@ impl AppState {
     fn begin_marquee(&mut self, ev: &MouseDownEvent, gap: Option<(usize, Gap)>) {
         let g = self.geo();
         let additive = ev.modifiers.shift;
+        self.selected_gap = None;
         if !additive {
             self.selected_clips.clear();
         }
@@ -584,10 +586,13 @@ impl AppState {
                     MenuItem::new("Delete Clip", true, MenuAction::DeleteClip(clip)),
                 ]
             }
-            Hit::Gap { track, .. } => {
+            Hit::Gap { track, gap } => {
                 let id = self.timeline().tracks[track].id;
                 self.selected_track = Some(id);
+                self.selected_clips.clear();
+                self.selected_gap = Some(gap);
                 vec![
+                    MenuItem::new("Delete Gap", true, MenuAction::DeleteGap(gap)),
                     MenuItem::new("Delete All Gaps", true, MenuAction::DeleteAllGaps),
                     MenuItem::new(
                         "Delete All Gaps in This Track",
@@ -844,23 +849,20 @@ impl AppState {
                     if n > 0 {
                         self.info(format!("Selected {n} clip{}", if n == 1 { "" } else { "s" }), cx);
                     }
-                } else if let Some((track, gap)) = m.gap {
-                    // Plain click on a gap: close it (this track only).
-                    if let Some(track_id) = self.timeline().tracks.get(track).map(|t| t.id) {
-                        let cmd = Command::DeleteGap { track: track_id, frame: gap.start };
-                        if self.apply(cmd, cx).is_ok() {
-                            let fr = self.timeline().frame_rate;
-                            self.info(
-                                format!(
-                                    "Closed gap of {} frames ({:.2}s)",
-                                    gap.len(),
-                                    fr.frame_to_seconds(gap.len())
-                                ),
-                                cx,
-                            );
-                        }
-                    }
-                    self.hover = Hover::None;
+                } else if let Some((_, gap)) = m.gap {
+                    // Plain click on a gap selects it; Delete or the context
+                    // menu closes it.
+                    self.selected_clips.clear();
+                    self.selected_gap = Some(gap);
+                    let fr = self.timeline().frame_rate;
+                    self.info(
+                        format!(
+                            "Gap of {} frames ({:.2}s) selected · Delete to close it",
+                            gap.len(),
+                            fr.frame_to_seconds(gap.len())
+                        ),
+                        cx,
+                    );
                 }
             }
             Drag::Clip(d) => {
@@ -1017,10 +1019,15 @@ impl AppState {
                 }
                 let b = rect(x0, y + 3.0, x1, y + theme::TRACK_H - 3.0);
                 let hovered = hovered_gap.is_some_and(|(t, hg)| t == i && hg == gap);
-                if hovered {
+                let selected = self.selected_gap == Some(gap);
+                if selected || hovered {
                     let m = b.intersect(&lanes);
                     s.set_mask(Some(m));
-                    s.rquad(b, ca(0x4f8cff2a), 3.0, Some((ca(0x4f8cffaa), 1.0)));
+                    if selected {
+                        s.rquad(b, ca(0x4f8cff40), 3.0, Some((c(theme::SELECTED_OUTLINE), 2.0)));
+                    } else {
+                        s.rquad(b, ca(0x4f8cff2a), 3.0, Some((ca(0x4f8cffaa), 1.0)));
+                    }
                     let mut segs = Vec::new();
                     let h = theme::TRACK_H - 6.0;
                     let mut hx = x0 - h;
@@ -1033,16 +1040,17 @@ impl AppState {
                     }
                     s.push(Prim::Lines {
                         segs,
-                        color: ca(0x4f8cff55),
+                        color: if selected { ca(0x4f8cff88) } else { ca(0x4f8cff55) },
                         width: 1.0,
                     });
-                    if x1 - x0 > 110.0 {
+                    let hint = if selected { "Delete to close gap" } else { "Click to select gap" };
+                    if x1 - x0 > 120.0 {
                         let cx_ = (x0.max(g.left) + x1.min(g.right())) / 2.0;
                         s.rquad(
                             rect(
-                                cx_ - 52.0,
+                                cx_ - 56.0,
                                 y + theme::TRACK_H / 2.0 - 9.0,
-                                cx_ + 52.0,
+                                cx_ + 56.0,
                                 y + theme::TRACK_H / 2.0 + 9.0,
                             ),
                             ca(0x101318dd),
@@ -1050,9 +1058,9 @@ impl AppState {
                             None,
                         );
                         s.text(
-                            cx_ - 46.0,
+                            cx_ - 50.0,
                             y + theme::TRACK_H / 2.0 - 7.5,
-                            "Click to close gap",
+                            hint,
                             10.5,
                             c(0xcfe0ff),
                         );
