@@ -164,7 +164,8 @@ fn plan_uses_original_files_and_exact_cuts() {
     assert_eq!(plan.frames, 210);
     assert!(plan.video.inputs[0].path.ends_with("av_30fps.mp4"));
     assert_eq!(&plan.video.inputs[0].options[..2], ["-ss", "1.000000"]);
-    assert!(plan.video.filter.contains("trim=end_frame=60"), "{}", plan.video.filter);
+    // One frame past the clip so overlay keeps its last frame (hidden by `enable`).
+    assert!(plan.video.filter.contains("trim=end_frame=61"), "{}", plan.video.filter);
     let audio = plan.audio.unwrap();
     assert!(audio.filter.contains("adelay=240000S|240000S"), "5 s at 48 kHz: {}", audio.filter);
     assert!(audio.filter.contains("atrim=end_sample=96000"), "2 s at 48 kHz");

@@ -232,8 +232,14 @@ pub fn plan_window(tl: &Timeline, ctx: &Context, a: Frame, b: Frame) -> anyhow::
                 } else {
                     format!("[{idx}:v:0]fps={rate}:start_time=0:round=up,")
                 };
+                // One frame more than the clip shows: `overlay` can drop a
+                // secondary stream's last frame when the stream ends at that
+                // frame's timestamp, which left a black frame at clip ends.
+                // The extra frame gives the last one a successor; `enable`
+                // hides it.
+                let feed = dur + 1;
                 vf.push(format!(
-                    "{src}tpad=stop=-1:stop_mode=clone,trim=end_frame={dur},\
+                    "{src}tpad=stop=-1:stop_mode=clone,trim=end_frame={feed},\
                      setpts=(N+{rel})/({rate})/TB,\
                      scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic{matrix}{tail}[{label}]"
                 ));

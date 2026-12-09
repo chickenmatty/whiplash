@@ -133,8 +133,10 @@ frame hashes).
   tracks are skipped. Each clip is its own input (`-ss source_in -t duration`
   on the **original** file, never a proxy), then
   `fps=R:start_time=0:round=up` (the preview decoder's filter, so the same
-  source frames are chosen), `tpad` + `trim=end_frame` (exactly `duration`
-  frames even if the source runs short), `setpts` to its position,
+  source frames are chosen), `tpad` + `trim=end_frame` (`duration + 1`
+  frames even if the source runs short: `overlay` can drop the last frame of
+  a stream that ends exactly at it, which showed as a black frame at clip
+  ends; the extra frame is never shown), `setpts` to its position,
   `scale=W:H:force_original_aspect_ratio=decrease` (fitted and upscaled like
   the preview's "contain") and `overlay` centred, enabled only between the
   clip's first frame and its end. Alpha is kept (`yuva420p`).
