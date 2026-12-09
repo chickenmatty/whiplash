@@ -191,6 +191,43 @@ fn closest_frame_is_returned_while_pending() {
 }
 
 #[test]
+fn prefetch_decodes_without_a_request() {
+    let (cb, _ready) = counter();
+    let fs = FrameServer::new(FrameRate::fps(30), 160, 160, cb);
+    let path = sample("av_30fps.mp4");
+    fs.set_playing(true);
+    fs.prefetch(&path, 90);
+    let f = poll(WAIT, || fs.cached_video_frame(&path, 90)).expect("prefetched frame decoded");
+    // Same picture a direct request returns.
+    let (cb, _ready) = counter();
+    let fresh = FrameServer::new(FrameRate::fps(30), 160, 160, cb);
+    assert_eq!(f.image.as_raw(), exact_frame(&fresh, &path, 90).image.as_raw());
+    // Stills are queued too.
+    let png = sample("transparent_circle.png");
+    fs.prefetch(&png, 0);
+    poll(WAIT, || {
+        std::thread::sleep(Duration::from_millis(5));
+        fs.image(&png)
+    })
+    .expect("prefetched still decoded");
+}
+
+#[test]
+fn prefetch_does_not_pull_a_playing_source_away() {
+    let (cb, _ready) = counter();
+    let fs = FrameServer::new(FrameRate::fps(30), 160, 160, cb);
+    let path = sample("av_30fps.mp4");
+    fs.set_playing(true);
+    exact_frame(&fs, &path, 0);
+    // Far beyond the stream window: ignored while the source plays here.
+    fs.prefetch(&path, 170);
+    for n in 1..=20 {
+        exact_frame(&fs, &path, n);
+    }
+    assert!(fs.cached_video_frame(&path, 170).is_none());
+}
+
+#[test]
 fn png_alpha_is_preserved_as_bgra() {
     let (cb, _ready) = counter();
     let fs = FrameServer::new(FrameRate::fps(30), 1920, 1080, cb);

@@ -4,6 +4,7 @@
 //! visible.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::*;
 use timeline::ClipKind;
@@ -36,43 +37,80 @@ pub fn contain(outer: Bounds<Pixels>, w: f32, h: f32) -> Bounds<Pixels> {
     )
 }
 
+/// While playing, clips starting this soon get their first frame decoded
+/// ahead of time, so a cut doesn't wait for a decoder to start.
+const PREFETCH_S: f64 = 1.5;
+/// While playing, a track whose clip has no frame decoded yet keeps showing
+/// its previous frame for at most this long instead of going blank.
+const HOLD: Duration = Duration::from_secs(1);
+
 impl AppState {
     fn preview_layers(&mut self) -> Vec<Layer> {
         let tl = self.editor.timeline();
         let fr = tl.frame_rate;
         let playhead = self.playhead;
-        // (path, kind, source frame), bottom track first.
+        let playing = self.playing;
+        let horizon = playhead + fr.seconds_to_frame_round(PREFETCH_S).max(1);
+        // (track, path, kind, source frame), bottom track first.
         let mut wanted = Vec::new();
+        // (path, source frame) of upcoming clips.
+        let mut upcoming = Vec::new();
         for track in tl.tracks.iter().rev().filter(|t| !t.hidden) {
-            let Some(clip) = track
-                .clips
-                .iter()
-                .find(|c| c.contains(playhead) && c.has_picture())
-            else {
-                continue;
-            };
-            let Ok(m) = tl.media(clip.media) else {
-                continue;
-            };
-            wanted.push((
-                self.proxies.picture_path(m),
-                clip.kind,
-                clip.source_frame_at(playhead),
-            ));
+            let mut pictures = track.clips.iter().filter(|c| c.has_picture());
+            if let Some(clip) = pictures.find(|c| c.end() > playhead) {
+                if let Ok(m) = tl.media(clip.media) {
+                    let path = self.proxies.picture_path(m);
+                    if clip.contains(playhead) {
+                        wanted.push((track.id, path, clip.kind, clip.source_frame_at(playhead)));
+                        if let Some(next) = pictures.next() {
+                            if next.start <= horizon {
+                                if let Ok(m) = tl.media(next.media) {
+                                    upcoming.push((self.proxies.picture_path(m), next.source_in));
+                                }
+                            }
+                        }
+                    } else if clip.start <= horizon {
+                        upcoming.push((path, clip.source_in));
+                    }
+                }
+            }
         }
-        if wanted.is_empty() {
+        if wanted.is_empty() && upcoming.is_empty() {
+            self.preview_hold.clear();
             return Vec::new();
         }
         let Some(server) = self.media.frame_server(fr) else {
             return Vec::new();
         };
-        let frames: Vec<_> = wanted
-            .into_iter()
-            .filter_map(|(path, kind, src)| match kind {
+        let mut frames = Vec::new();
+        let now = Instant::now();
+        let mut hold = std::mem::take(&mut self.preview_hold);
+        for (track, path, kind, src) in wanted {
+            let frame = match kind {
                 ClipKind::Image => server.image(&path),
                 _ => server.video_frame(&path, src),
-            })
-            .collect();
+            };
+            match frame {
+                Some(f) => {
+                    self.preview_hold.insert(track, (f.clone(), now));
+                    frames.push(f);
+                }
+                None => {
+                    if let Some((f, at)) = hold.remove(&track) {
+                        if playing && now.duration_since(at) < HOLD {
+                            self.preview_hold.insert(track, (f.clone(), at));
+                            frames.push(f);
+                        }
+                    }
+                }
+            }
+        }
+        hold.clear();
+        if playing {
+            for (path, src) in upcoming {
+                server.prefetch(&path, src);
+            }
+        }
         frames
             .into_iter()
             .map(|f| Layer {

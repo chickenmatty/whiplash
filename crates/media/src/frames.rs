@@ -89,6 +89,8 @@ struct State {
 struct Source {
     /// Latest requested frame that is not cached yet.
     wanted: Option<Frame>,
+    /// Low-priority warm-up request (an upcoming clip's first frame).
+    prefetch: Option<Frame>,
     last_requested: Frame,
     requested_at: Instant,
     /// Upper bound for valid frames (from the probed duration, refined to
@@ -148,6 +150,33 @@ impl Server {
         Self { shared, threads: Mutex::new(vec![image_worker]) }
     }
 
+    /// Registers `path` and spawns its worker on first use.
+    fn ensure_source(&self, st: &mut State, path: &Path) {
+        if st.sources.contains_key(path) {
+            return;
+        }
+        st.sources.insert(
+            path.to_path_buf(),
+            Source {
+                wanted: None,
+                prefetch: None,
+                last_requested: 0,
+                // Not "recently requested": no read-ahead until a real request.
+                requested_at: Instant::now().checked_sub(READ_AHEAD_RECENCY).unwrap_or_else(Instant::now),
+                last_frame: None,
+                failed: false,
+            },
+        );
+        let shared = self.shared.clone();
+        let owned = path.to_path_buf();
+        if let Ok(handle) = std::thread::Builder::new()
+            .name("media-video".into())
+            .spawn(move || shared.source_worker(owned))
+        {
+            self.threads.lock().unwrap().push(handle);
+        }
+    }
+
     pub fn video_frame(&self, path: &Path, frame: Frame) -> Option<Arc<VideoFrame>> {
         if has_image_extension(path) {
             return self.image(path);
@@ -156,26 +185,7 @@ impl Server {
         if guard.shutdown {
             return None;
         }
-        if !guard.sources.contains_key(path) {
-            guard.sources.insert(
-                path.to_path_buf(),
-                Source {
-                    wanted: None,
-                    last_requested: 0,
-                    requested_at: Instant::now(),
-                    last_frame: None,
-                    failed: false,
-                },
-            );
-            let shared = self.shared.clone();
-            let owned = path.to_path_buf();
-            if let Ok(handle) = std::thread::Builder::new()
-                .name("media-video".into())
-                .spawn(move || shared.source_worker(owned))
-            {
-                self.threads.lock().unwrap().push(handle);
-            }
-        }
+        self.ensure_source(&mut guard, path);
         let st = &mut *guard;
         let src = st.sources.get_mut(path).expect("inserted above");
         let mut frame = frame.max(0);
@@ -194,11 +204,39 @@ impl Server {
         if src.failed {
             return None;
         }
+        if src.prefetch == Some(frame) {
+            src.prefetch = None;
+        }
         if src.wanted != Some(frame) {
             src.wanted = Some(frame);
             self.shared.wake.notify_all();
         }
         st.cache.nearest(path, frame)
+    }
+
+    pub fn prefetch(&self, path: &Path, frame: Frame) {
+        if has_image_extension(path) {
+            self.image(path);
+            return;
+        }
+        let mut guard = self.shared.lock();
+        if guard.shutdown {
+            return;
+        }
+        self.ensure_source(&mut guard, path);
+        let st = &mut *guard;
+        let src = st.sources.get_mut(path).expect("inserted above");
+        let mut frame = frame.max(0);
+        if let Some(last) = src.last_frame {
+            frame = frame.min(last);
+        }
+        if src.failed || st.cache.contains(&(path.to_path_buf(), frame)) {
+            return;
+        }
+        if src.prefetch != Some(frame) {
+            src.prefetch = Some(frame);
+            self.shared.wake.notify_all();
+        }
     }
 
     pub fn cached_video_frame(&self, path: &Path, frame: Frame) -> Option<Arc<VideoFrame>> {
@@ -320,14 +358,33 @@ impl Shared {
             src.wanted = None;
             return (None, true);
         }
-        if st.playing && src.requested_at.elapsed() < READ_AHEAD_RECENCY {
+        let active = st.playing && src.requested_at.elapsed() < READ_AHEAD_RECENCY;
+        if active {
             let mut end = src.last_requested + (READ_AHEAD_S * self.rate.as_f64()).ceil() as Frame;
             if let Some(last) = src.last_frame {
                 end = end.min(last);
             }
             let next = (src.last_requested + 1..=end)
                 .find(|f| !st.cache.contains(&(path.to_path_buf(), *f)));
-            return (next, false);
+            if next.is_some() {
+                return (next, false);
+            }
+        }
+        if let Some(mut p) = src.prefetch {
+            if let Some(last) = src.last_frame {
+                p = p.min(last);
+            }
+            if st.cache.contains(&(path.to_path_buf(), p)) {
+                src.prefetch = None;
+                return (None, false);
+            }
+            // A source that is being played keeps its decoder where playback
+            // is; only warm up frames the stream reaches by reading forward.
+            let window = (STREAM_WINDOW_S * self.rate.as_f64()).ceil() as Frame;
+            if !active || (p > src.last_requested && p - src.last_requested <= window) {
+                src.prefetch = Some(p);
+                return (Some(p), false);
+            }
         }
         (None, false)
     }
@@ -444,6 +501,9 @@ impl Shared {
                 if hit {
                     src.wanted = None;
                 }
+                if src.prefetch == Some(n) {
+                    src.prefetch = None;
+                }
                 // Stop early if the user scrubbed somewhere this stream
                 // won't reach soon; the outer loop will re-seek.
                 let redirected = src.wanted.is_some_and(|w| w < d.next || w - d.next > window);
@@ -481,6 +541,9 @@ impl Shared {
             src.last_frame = Some(src.last_frame.map_or(bound, |l| l.min(bound)));
             if let Some(w) = src.wanted {
                 src.wanted = Some(w.min(bound));
+            }
+            if let Some(p) = src.prefetch {
+                src.prefetch = Some(p.min(bound));
             }
             // pick_target re-clamps `wanted`; if the last frame is cached
             // it clears the request and calls `on_ready`.

@@ -163,6 +163,9 @@ pub struct AppState {
     /// Bounds of the timeline canvas (ruler + lanes), updated every paint.
     pub tl_bounds: Bounds<Pixels>,
     pub checkerboard: bool,
+    /// Last frame shown per track, kept on screen while playback waits for
+    /// the next clip's first frame (see `preview.rs`).
+    pub preview_hold: std::collections::HashMap<TrackId, (Arc<media::VideoFrame>, Instant)>,
     pub pending_imports: usize,
     /// Open Project Settings sheet (unsaved draft), if any.
     pub settings: Option<crate::settings_view::SettingsDraft>,
@@ -225,6 +228,7 @@ impl AppState {
             context_menu: None,
             tl_bounds: Bounds::default(),
             checkerboard: true,
+            preview_hold: Default::default(),
             pending_imports: 0,
             settings: None,
             settings_focus: cx.focus_handle(),

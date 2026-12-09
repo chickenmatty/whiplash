@@ -112,6 +112,16 @@ impl FrameServer {
         self.inner.image(path)
     }
 
+    /// Non-blocking, low priority. Starts decoding `source_frame` so it is
+    /// ready when playback reaches it (e.g. the first frame of the next
+    /// clip). Unlike `video_frame` it doesn't replace the pending request or
+    /// move a source's playback position; a source that is playing only
+    /// prefetches frames its stream reaches by reading forward. Image paths
+    /// queue the still.
+    pub fn prefetch(&self, path: &Path, source_frame: Frame) {
+        self.inner.prefetch(path, source_frame)
+    }
+
     /// Tells the server playback is running (enables read-ahead) or paused.
     pub fn set_playing(&self, playing: bool) {
         self.inner.set_playing(playing)

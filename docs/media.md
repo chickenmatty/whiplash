@@ -56,6 +56,13 @@ decodes still images in-process with the `image` crate.
 * Frames live in a 512 MB LRU cache. During playback (`set_playing(true)`) the
   decoder reads 0.5 s ahead. Idle decoders exit after 10 s, and dropping the
   server kills its ffmpeg processes.
+* `prefetch(path, frame)` is a low-priority warm-up: it probes the source,
+  starts its decoder and caches `frame` without replacing the wanted slot or
+  moving the playback position. A source that is playing only prefetches
+  frames its stream reaches by reading forward. While playing, the preview
+  prefetches the first frame of each track's next clip 1.5 s before the cut.
+  If a frame is still missing at the cut, the track keeps its previous frame
+  for up to 1 s instead of going blank.
 * `cached_video_frame` returns a frame only if that exact frame is cached.
 
 Measured on Apple Silicon at 720p: first frame about 270 ms, next frame
