@@ -243,6 +243,11 @@ impl Shared {
         }
         // A time at/after the end yields no frame; step back and retry.
         let mut t = seconds;
+        let mut vf = format!("scale=-2:{}:flags=bilinear", self.height);
+        if let Some(hdr) = crate::hdr::detect(path) {
+            vf.push(',');
+            vf.push_str(hdr.tonemap_filter());
+        }
         for _ in 0..4 {
             let mut cmd = ffmpeg();
             if t > 0.0 {
@@ -255,7 +260,7 @@ impl Shared {
                 "-frames:v",
                 "1",
                 "-vf",
-                &format!("scale=-2:{}:flags=bilinear", self.height),
+                &vf,
                 "-f",
                 "rawvideo",
                 "-pix_fmt",

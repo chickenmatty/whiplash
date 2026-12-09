@@ -1,7 +1,6 @@
 //! Export: the filter graph (pure) and real renders checked with ffprobe and
 //! decoded pixels.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -97,7 +96,7 @@ fn brightness(p: [u8; 3]) -> i32 {
 #[test]
 fn empty_timeline_cannot_be_exported() {
     let tl = Timeline::default();
-    let err = media::export_plan(&tl, &HashMap::new()).unwrap_err();
+    let err = media::export_plan(&tl, &media::ExportContext::default()).unwrap_err();
     assert!(err.to_string().contains("empty"), "{err}");
     let dir = tmpdir("empty");
     assert!(run(&tl, &dir.join("out.mp4")).is_err());
@@ -114,25 +113,26 @@ fn plan_counts_visible_and_audible_clips() {
     p.tl.add_clip(t2, p.av, 0, None).unwrap(); // video + linked audio
     p.tl.add_clip(t3, p.tone, 0, Some(90)).unwrap();
 
-    let plan = media::export_plan(&p.tl, &HashMap::new()).unwrap();
+    let plan = media::export_plan(&p.tl, &media::ExportContext::default()).unwrap();
     assert_eq!(plan.frames, 180);
     assert_eq!(plan.picture_clips, 2);
     assert_eq!(plan.audio_clips, 2);
-    assert!(plan.has_audio);
-    // The video clip's picture and sound share one input: 3 clips, 3 inputs.
-    assert_eq!(plan.inputs.len(), 3);
+    assert!(plan.audio.is_some());
+    // Pictures and sound are rendered by separate runs, each with its own inputs.
+    assert_eq!(plan.video.inputs.len(), 2, "circle and the video");
+    assert_eq!(plan.audio.as_ref().unwrap().inputs.len(), 2, "the video's sound and the tone");
 
     // Hidden tracks lose their picture, muted tracks their sound.
     p.tl.set_track_hidden(t1, true).unwrap();
     p.tl.set_track_muted(t3, true).unwrap();
-    let plan = media::export_plan(&p.tl, &HashMap::new()).unwrap();
+    let plan = media::export_plan(&p.tl, &media::ExportContext::default()).unwrap();
     assert_eq!((plan.picture_clips, plan.audio_clips), (1, 1));
-    assert_eq!(plan.inputs.len(), 1, "a hidden image and a muted tone need no input");
+    assert_eq!(plan.video.inputs.len(), 1, "a hidden image needs no input");
+    assert_eq!(plan.audio.as_ref().unwrap().inputs.len(), 1, "a muted tone needs no input");
 
     p.tl.set_track_muted(t2, true).unwrap();
-    let plan = media::export_plan(&p.tl, &HashMap::new()).unwrap();
-    assert!(!plan.has_audio);
-    assert!(!plan.filter.contains("aout"));
+    let plan = media::export_plan(&p.tl, &media::ExportContext::default()).unwrap();
+    assert!(plan.audio.is_none());
     assert_eq!(plan.frames, 180, "length still follows the muted and hidden clips");
 }
 
@@ -143,12 +143,12 @@ fn plan_stacks_the_bottom_track_first() {
     let bottom = p.tl.add_track(Some("bottom".into()), None);
     p.tl.add_clip(top, p.circle, 0, Some(30)).unwrap();
     p.tl.add_clip(bottom, p.photo, 0, Some(30)).unwrap();
-    let plan = media::export_plan(&p.tl, &HashMap::new()).unwrap();
+    let plan = media::export_plan(&p.tl, &media::ExportContext::default()).unwrap();
     // Input 0 is the bottom track's photo: it is composited first.
-    assert!(plan.inputs[0].path.ends_with("opaque.jpg"), "{:?}", plan.inputs);
-    assert!(plan.inputs[1].path.ends_with("transparent_circle.png"));
-    let first = plan.filter.find("[v0][c1]overlay").expect("first overlay is on the canvas");
-    let second = plan.filter.find("[v1][c2]overlay").expect("second overlay is on the first");
+    assert!(plan.video.inputs[0].path.ends_with("opaque.jpg"), "{:?}", plan.video.inputs);
+    assert!(plan.video.inputs[1].path.ends_with("transparent_circle.png"));
+    let first = plan.video.filter.find("[v0][c1]overlay").expect("first overlay is on the canvas");
+    let second = plan.video.filter.find("[v1][c2]overlay").expect("second overlay is on the first");
     assert!(first < second);
 }
 
@@ -160,13 +160,14 @@ fn plan_uses_original_files_and_exact_cuts() {
     p.tl.add_clip_from(t, p.av, 150, 30, Some(60)).unwrap();
     // A proxy must never be used for export.
     p.tl.set_media_proxy(p.av, Some(timeline::Proxy { path: "/nope/proxy.mov".into(), width: 320, height: 180 })).unwrap();
-    let plan = media::export_plan(&p.tl, &HashMap::new()).unwrap();
+    let plan = media::export_plan(&p.tl, &media::ExportContext::default()).unwrap();
     assert_eq!(plan.frames, 210);
-    assert!(plan.inputs[0].path.ends_with("av_30fps.mp4"));
-    assert_eq!(&plan.inputs[0].options[..2], ["-ss", "1.000000"]);
-    assert!(plan.filter.contains("trim=end_frame=60"), "{}", plan.filter);
-    assert!(plan.filter.contains("adelay=240000S|240000S"), "5 s at 48 kHz: {}", plan.filter);
-    assert!(plan.filter.contains("atrim=end_sample=96000"), "2 s at 48 kHz");
+    assert!(plan.video.inputs[0].path.ends_with("av_30fps.mp4"));
+    assert_eq!(&plan.video.inputs[0].options[..2], ["-ss", "1.000000"]);
+    assert!(plan.video.filter.contains("trim=end_frame=60"), "{}", plan.video.filter);
+    let audio = plan.audio.unwrap();
+    assert!(audio.filter.contains("adelay=240000S|240000S"), "5 s at 48 kHz: {}", audio.filter);
+    assert!(audio.filter.contains("atrim=end_sample=96000"), "2 s at 48 kHz");
 }
 
 // ----------------------------------------------------------------------

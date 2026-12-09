@@ -63,7 +63,9 @@ enable GPUI's `runtime_shaders` feature in `crates/app/Cargo.toml`.
 9. **Export reads originals, never proxies** (`media::export`), and stills go
    through the `image` crate like the preview. Keep the export graph in
    step with the preview: layer order, "contain" fitting, hidden tracks
-   (picture) vs muted tracks (sound).
+   (picture) vs muted tracks (sound). Frames between the export's ffmpeg
+   processes are raw and untagged, so every clip must be BT.709 limited range
+   before it leaves its window (see `hdr.rs`).
 10. **Pictures decode from `ProxyResolver::picture_path`**, never from
    `media.info.path` directly, so proxies are used when present and deleted
    proxies fall back to the original. Audio always uses the original.
@@ -93,9 +95,9 @@ enable GPUI's `runtime_shaders` feature in `crates/app/Cargo.toml`.
 
 ## Known gaps
 
-* Export renders one ffmpeg graph from the original media: no per-clip
+* Export renders from the original media in windows of a few clips: no per-clip
   volume, speed, transitions or effects exist in the model yet, so none are
-  exported. Sources are processed at 8 bit, whatever their bit depth.
+  exported. The picture path is 8 bit 4:2:0, whatever the source bit depth.
 * Several selected clips can't be moved or trimmed together yet.
 * An `import` over the socket can create up to three undo steps (track, media,
   clip).

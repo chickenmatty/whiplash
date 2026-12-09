@@ -102,6 +102,8 @@ struct Setup {
     width: u32,
     height: u32,
     decoder: Option<&'static str>,
+    /// HDR sources are tone mapped to SDR after scaling.
+    hdr: Option<crate::hdr::Hdr>,
     /// Project frames that cover at least one source frame (+1 margin).
     preroll: Frame,
 }
@@ -353,7 +355,7 @@ impl Shared {
                 src.last_frame = Some(est_last.max(0));
             }
         }
-        Ok(Setup { width, height, decoder: details.decoder, preroll })
+        Ok(Setup { width, height, decoder: details.decoder, hdr: details.hdr, preroll })
     }
 
     fn start_decoder(&self, path: &Path, setup: &Setup, start: Frame, first_valid: Frame) -> std::io::Result<Decoder> {
@@ -365,10 +367,14 @@ impl Shared {
             let t = self.rate.frame_to_seconds(start) + SEEK_NUDGE_S;
             cmd.arg("-ss").arg(format!("{t:.6}"));
         }
-        let vf = format!(
+        let mut vf = format!(
             "fps={}/{}:start_time=0:round=up,scale={}:{}:flags=bilinear",
             self.rate.num, self.rate.den, setup.width, setup.height
         );
+        if let Some(hdr) = setup.hdr {
+            vf.push(',');
+            vf.push_str(hdr.tonemap_filter());
+        }
         cmd.arg("-i").arg(path);
         cmd.args(["-an", "-sn", "-dn", "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "bgra", "-"]);
         Ok(Decoder { proc: self.procs.spawn(cmd)?, start, next: start, first_valid, produced: 0 })

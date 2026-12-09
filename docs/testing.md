@@ -23,6 +23,7 @@ cargo test -p video-editor      # ruler unit tests
 | `…/tests/property.rs` | about 25k random commands; invariants hold, failures are no-ops, undo walks back exactly |
 | `crates/media/tests/media.rs` | probing, BGRA output, exact frames at mixed rates, PNG alpha, waveforms, audio (skipped without a device) |
 | `crates/media/tests/export.rs` | export: graph (layer order, hidden/muted tracks, originals not proxies), exact frame counts, gaps, clip start/end frames, alpha and colour, fitting, audio placement, NTSC, ProRes/H.265, cancel and failure leave no files (about 25 s); `export_kill.rs` checks that quitting kills a running export |
+| `crates/media/tests/export_scale.rs` | windows (tiling, limits, avoiding cuts), windowed output equals single-window output frame by frame, a 300-clip export, HLG tone mapping (and preview parity), full-range BT.601 camcorder colours |
 | `crates/vectl/tests/cli.rs` | offline editing, frame argument formats, raw/stdin, exit codes, live framing via a fake server |
 
 `crates/timeline/tests/common/mod.rs` has the fixtures (`video_av`,

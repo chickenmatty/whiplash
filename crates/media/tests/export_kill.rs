@@ -30,8 +30,13 @@ fn killing_running_exports_stops_ffmpeg_and_removes_the_partial_file() {
         });
         result.is_err()
     });
-    // Wait until ffmpeg is really encoding, then pull the plug.
-    rx.recv_timeout(Duration::from_secs(60)).expect("export reports progress");
+    // Wait until the encoder is really running (the audio pass is the first 5 %), then pull the plug.
+    loop {
+        let p = rx.recv_timeout(Duration::from_secs(60)).expect("export reports progress");
+        if p > 0.06 {
+            break;
+        }
+    }
     assert!(dir.join(".out.mp4.partial").exists());
     let started = Instant::now();
     media::kill_running_exports();

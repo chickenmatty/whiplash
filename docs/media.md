@@ -11,13 +11,17 @@ decodes still images in-process with the `image` crate.
 | `thumbs.rs` | `Thumbnailer`: filmstrip thumbnails and waveform peaks |
 | `audio.rs` | `AudioEngine`: cpal output, mixing, master clock |
 | `proxy.rs` | `generate_proxy`, `proxy_path`: proxy encoding |
-| `export.rs` | `export`, `export_plan`: render the timeline to a video file |
+| `export.rs` | `export`, `export_plan`: render the timeline to a video file in windows |
+| `hdr.rs` | `probe_color`, `Hdr`: HLG/PQ and BT.601/full-range detection, tone-map filter |
 | `still.rs` | Still-image loading and fitting |
 | `cache.rs` | Byte-bounded LRU cache |
 | `ffmpeg.rs` | Process spawning, binary lookup, child cleanup |
 
 ## Contracts
 
+* **HDR:** an HLG or PQ video is tone mapped to SDR BT.709 by the decoder
+  (`Hdr::tonemap_filter`, after scaling to the preview size), so the preview
+  and thumbnails look like the export.
 * **Pixels:** every `VideoFrame` is **BGRA8, straight (non-premultiplied)
   alpha**, `stride = width * 4`, stored in an `image::RgbaImage` buffer. This
   is what `gpui::RenderImage` expects, so the UI wraps frames without
@@ -84,46 +88,84 @@ about 2 ms, seek about 150 ms. 30 fps playback dropped no frames.
 
 ## Export (`export.rs`)
 
-`media::export(&Timeline, dst, &cancel, progress)` renders the whole document
-with **one ffmpeg run**. It blocks, so callers use a thread (the app's job and
-`vectl` do). `export_plan(&Timeline, &stills)` builds the inputs and the
-`filter_complex` graph without running anything, and is what the unit tests
+`media::export(&Timeline, dst, &cancel, progress)` renders the whole document.
+It blocks, so callers use a thread (the app's job and `vectl` do).
+`export_plan` / `export_window_plan` build the ffmpeg inputs and
+`filter_complex` graphs without running anything, and are what the unit tests
 inspect.
 
-* **Canvas.** `color=black` at the project size and frame rate, trimmed to the
-  timeline length (the end of the last clip). Output length is exact: the
-  frame count equals `Timeline::duration()`.
+**Windows.** ffmpeg opens all inputs of a graph at once, and each decoder
+brings threads, so one graph for hundreds of clips fails with "Resource
+temporarily unavailable". The export renders the timeline in *windows* that
+open at most 16 picture clips (32 sound clips for audio) each:
+
+1. **Audio pass**, if any clip has sound: one ffmpeg per window mixes it to
+   48 kHz stereo `f32le`, appended to a temp file. Window edges and clip
+   pieces are rounded cumulatively (`sample(frame)`), so they tile with no
+   gap or overlap. A window without sound writes exact silence.
+2. **Video pass**: one ffmpeg per window renders raw `yuv420p` frames to a
+   pipe. A single *encoder* ffmpeg reads them back to back from stdin, plus
+   the audio file, and writes the container. The next window's renderer is
+   started while the current one streams. Nothing is encoded twice. Progress
+   is the number of frames written to the encoder (the audio pass is the
+   first 5 %).
+3. `windows(tl, pass, max)` picks edges at clip edges, preferring points that
+   cut no video clip in two (a cut clip is reopened at the right source frame:
+   exact, but a second seek), then the latest. Stills and sound are cheap to
+   cut. More than `max` clips overlapping at one instant exceeds the limit
+   rather than failing.
+
+Windowed output is frame-for-frame identical to a single window (tested by
+frame hashes).
+
+**One window renders:**
+
+* **Canvas.** `color=black` at the project size and rate, trimmed to the
+  window. Output length is exact: the frame count equals `Timeline::duration()`.
 * **Pictures.** Tracks are composited bottom first, like the preview. Hidden
   tracks are skipped. Each clip is its own input (`-ss source_in -t duration`
-  on the **original** file, never a proxy), then:
+  on the **original** file, never a proxy), then
   `fps=R:start_time=0:round=up` (the preview decoder's filter, so the same
   source frames are chosen), `tpad` + `trim=end_frame` (exactly `duration`
-  frames even if the source runs short), `setpts` to its timeline position,
+  frames even if the source runs short), `setpts` to its position,
   `scale=W:H:force_original_aspect_ratio=decrease` (fitted and upscaled like
   the preview's "contain") and `overlay` centred, enabled only between the
   clip's first frame and its end. Alpha is kept (`yuva420p`).
-* **Stills** are decoded by `still::load_still` (EXIF orientation, exact alpha),
-  written to a temp PNG and looped at the project rate. RGB is converted to
-  YUV with the BT.709 matrix.
+* **Stills** are decoded by `still::load_still` (EXIF orientation, exact
+  alpha), written to a temp PNG and looped at the project rate. RGB is
+  converted to YUV with the BT.709 matrix.
+* **Colour.** Raw frames between the two ffmpegs carry no tags, so every clip
+  must already be BT.709 limited range when it leaves its window; the encoder
+  input is tagged that way with `setparams`. `hdr::probe_color` (ffprobe,
+  cached per file version) says what each source is:
+  * **HLG / PQ** (`color_transfer` `arib-std-b67` / `smpte2084`) are tone
+    mapped to SDR BT.709 *after* scaling: `zscale` to linear (nominal peak
+    100 nits), BT.2020 → BT.709 primaries, `tonemap` (`mobius` for HLG,
+    `hable` for PQ), `zscale` back to BT.709. The same filter is applied by
+    the preview decoder and thumbnails, and a test checks that preview and
+    export agree.
+  * **Full range or BT.601/470BG** YUV (camcorder `yuvj420p`, untagged SD of
+    576 lines or fewer) is converted with `zscale` to BT.709 limited range.
 * **Sound.** Every clip with audio on a track that is not muted
   (`linked_audio` video clips and audio clips; an image has none): 48 kHz
   stereo float, `apad` + `atrim=end_sample` to its exact length, `adelay=NS`
   to its sample-exact start, then `amix=normalize=0` (a plain sum, like the
-  preview mixer). With no audio clips the file has no audio stream.
+  preview mixer). With no sound the file has no audio stream.
 * **Output.** `Encoding::ffmpeg_args()` for the codec, constant frame rate
   (`-fps_mode cfr -r R`, NTSC rates stay exact), BT.709 colour tags, `-f mp4`
-  (`mov` for ProRes) whatever the destination's extension. Sources are
-  processed as 8 bit 4:2:0 in the graph.
-* **Files.** ffmpeg writes `.<name>.partial` next to the destination and it
-  is renamed over `dst` only after success. Cancel (the `cancel` flag, polled
-  with each `-progress` report) kills ffmpeg and removes the partial file, so
-  an existing file at `dst` is never damaged by a failed or cancelled export.
-  Progress is `out_time_us / length`, reaching 1.0 only on success.
-* **Shutdown.** Running exports are registered, and `media::kill_running_exports()`
-  (called when the app quits) kills their ffmpeg and deletes the partial files,
-  so quitting mid-export leaves no orphan process.
-* **Cost.** One decoder per clip is opened at the same time, so a timeline
-  with hundreds of clips opens hundreds of files at once.
+  (`mov` for ProRes) whatever the destination's extension. The picture path is
+  8 bit 4:2:0 end to end, whatever the source bit depth.
+* **Files.** The encoder writes `.<name>.partial` next to the destination and
+  it is renamed over `dst` only after success. Cancel (the `cancel` flag,
+  polled every 25 ms) kills every ffmpeg and removes the partial file, so an
+  existing file at `dst` is never damaged by a failed or cancelled export. Any
+  failure also kills the renderer that was started early.
+* **Shutdown.** Running exports are registered, and
+  `media::kill_running_exports()` (called when the app quits) kills their
+  ffmpeg processes and deletes the partial and temp files.
+* **Cost.** Time is dominated by decoding and by the encoder: about 1.2x real
+  time for 232 clips of 4K H.264 on an 8-core Apple Silicon Mac. Temp disk use
+  is the audio, 8 bytes per sample frame (about 23 MB per minute).
 
 ## Audio (`AudioEngine`)
 

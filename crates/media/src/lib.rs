@@ -27,13 +27,19 @@ mod cache;
 mod export;
 mod ffmpeg;
 mod frames;
+mod hdr;
 mod probe;
 mod proxy;
 mod still;
 mod thumbs;
 
-pub use export::{AUDIO_RATE, Plan as ExportPlan, export, kill_running_exports, plan as export_plan};
+pub use export::{
+    AUDIO_RATE, Context as ExportContext, Limits as ExportLimits, MAX_AUDIO_INPUTS, MAX_VIDEO_INPUTS, Pass as ExportPass,
+    Plan as ExportPlan, export, export_with, kill_running_exports, plan as export_plan, plan_window as export_window_plan,
+    windows as export_windows,
+};
 pub use ffmpeg::{ffmpeg_path, ffprobe_path};
+pub use hdr::{Hdr, detect as detect_hdr};
 pub use frames::{FRAME_CACHE_BYTES, READ_AHEAD_S, STREAM_WINDOW_S};
 pub use probe::{has_image_extension, is_image};
 pub use proxy::{PROXY_DIR, generate_proxy, proxy_path};

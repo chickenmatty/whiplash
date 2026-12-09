@@ -39,6 +39,8 @@ pub struct VideoDetails {
     /// Explicit decoder to use (`libvpx-vp9` for VP9 with alpha: ffmpeg's
     /// native VP8/VP9 decoders drop the alpha plane).
     pub decoder: Option<&'static str>,
+    /// HLG/PQ source that needs tone mapping to look right in SDR.
+    pub hdr: Option<crate::hdr::Hdr>,
 }
 
 pub fn probe(path: &Path) -> anyhow::Result<MediaInfo> {
@@ -131,12 +133,13 @@ pub fn probe_av(path: &Path) -> anyhow::Result<(MediaInfo, VideoDetails)> {
         source_fps: None,
         has_alpha: false,
     };
-    let mut details = VideoDetails { decoder: None };
+    let mut details = VideoDetails { decoder: None, hdr: None };
     if let Some(v) = video {
         let (w, h) = display_size(v);
         info.width = w;
         info.height = h;
         info.source_fps = rate(&v["avg_frame_rate"]).or_else(|| rate(&v["r_frame_rate"]));
+        details.hdr = v["color_transfer"].as_str().and_then(crate::hdr::Hdr::from_transfer);
         let pix_fmt = v["pix_fmt"].as_str().unwrap_or("");
         let vpx_alpha = ["alpha_mode", "ALPHA_MODE"]
             .iter()
