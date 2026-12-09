@@ -5,7 +5,7 @@ cargo test --workspace          # everything
 cargo test -p timeline          # core model (fast, no media needed)
 cargo test -p media             # needs ffmpeg/ffprobe and samples/
 cargo test -p vectl             # CLI end-to-end (offline + fake socket server)
-cargo test -p video-editor      # ruler unit tests
+cargo test -p whiplash          # ruler unit tests
 ```
 
 ## Suites
@@ -54,13 +54,13 @@ Unit tests don't cover rendering or input. For UI changes, run the app and
 drive it:
 
 ```sh
-export VIDEO_EDITOR_SOCKET=/tmp/ve-test.sock         # don't collide with a user's running app
-./target/debug/video-editor samples/av_30fps.mp4 samples/transparent_circle.png &
+export WHIPLASH_SOCKET=/tmp/ve-test.sock            # don't collide with a user's running app
+./target/debug/whiplash samples/av_30fps.mp4 samples/transparent_circle.png &
 APP_PID=$!
 target/debug/vectl state --summary                   # imports are async: wait until clips appear
 target/debug/vectl seek 60
 screencapture -x /tmp/shot.png                       # macOS screenshot to inspect
-kill $APP_PID                                        # never `pkill video-editor`
+kill $APP_PID                                        # never `pkill whiplash`
 ```
 
 * Set up state over the socket, then check the result with `state`. Socket

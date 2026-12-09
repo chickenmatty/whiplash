@@ -1,13 +1,13 @@
 # vectl
 
-Command-line control for the video editor's timeline. Every subcommand maps to
+Command-line control for the Whiplash timeline. Every subcommand maps to
 one control-protocol `Request` (see `timeline::protocol`), so an AI agent or a
 script can do exactly what the UI does.
 
 ## Modes
 
 **Live (default)** — talks to the running app over its Unix socket
-(`$VIDEO_EDITOR_SOCKET`, default `/tmp/video-editor.sock`, or `--socket PATH`).
+(`$WHIPLASH_SOCKET`, default `/tmp/whiplash.sock`, or `--socket PATH`).
 Changes show up in the UI immediately and are undoable there.
 
 **Offline** — `--project file.vproj` applies the request to a project file

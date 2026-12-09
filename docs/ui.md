@@ -1,6 +1,6 @@
 # UI (`crates/app`)
 
-The GPUI binary is `video-editor`. Usage: `video-editor [media files… | project.vproj]`.
+The GPUI binary is `whiplash`. Usage: `whiplash [media files… | project.vproj]`.
 
 ## Modules
 

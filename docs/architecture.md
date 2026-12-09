@@ -12,7 +12,7 @@ agent can do over the socket behaves exactly like the same action in the UI.
 crates/
   timeline/   pure model + editing API + undo + settings + JSON protocol (no UI, no I/O)
   media/      ffprobe/ffmpeg + image crate + cpal: probing, frames, thumbnails, audio
-  app/        GPUI binary `video-editor`: preview, timeline UI, settings, control socket
+  app/        GPUI binary `whiplash`: preview, timeline UI, settings, control socket
   vectl/      CLI: talks to the running app's socket, or edits .vproj files offline
 samples/      generated test media (see testing.md)
 docs/         this documentation
@@ -82,6 +82,6 @@ Toolchain (`xcodebuild -downloadComponent MetalToolchain`). Without it, enable
 GPUI's `runtime_shaders` feature in `crates/app/Cargo.toml`.
 
 ```sh
-cargo run -p video-editor --release -- [media files... | project.vproj]
+cargo run -p whiplash --release -- [media files... | project.vproj]
 cargo test --workspace
 ```

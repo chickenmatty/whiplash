@@ -1,4 +1,4 @@
-//! `vectl` — inspect and edit the video editor's timeline from the command
+//! `vectl` — inspect and edit the Whiplash timeline from the command
 //! line.
 //!
 //! * **Live** (default): sends one protocol [`Request`] per line to the
@@ -23,14 +23,14 @@ use backend::Backend;
 use frames::FrameArg;
 
 #[derive(Parser, Debug)]
-#[command(name = "vectl", version, about = "Inspect and edit the video editor timeline", long_about = None)]
+#[command(name = "vectl", version, about = "Inspect and edit the Whiplash timeline", long_about = None)]
 struct Cli {
     /// Edit a project file offline instead of talking to the running app.
     /// Created if missing (see --fps / --size).
     #[arg(long, short = 'p', global = true, value_name = "FILE.vproj")]
     project: Option<PathBuf>,
 
-    /// Control socket of the running app [default: $VIDEO_EDITOR_SOCKET or /tmp/video-editor.sock].
+    /// Control socket of the running app [default: $WHIPLASH_SOCKET or /tmp/whiplash.sock].
     #[arg(long, global = true, value_name = "PATH")]
     socket: Option<PathBuf>,
 

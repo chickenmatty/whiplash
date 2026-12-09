@@ -1,1 +1,1 @@
-cargo run --release -p video-editor
+cargo run --release -p whiplash

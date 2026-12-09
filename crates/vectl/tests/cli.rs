@@ -21,7 +21,7 @@ fn tmpdir(name: &str) -> PathBuf {
 }
 
 fn vectl(args: &[&str]) -> Output {
-    Command::new(BIN).args(args).env_remove("VIDEO_EDITOR_SOCKET").output().unwrap()
+    Command::new(BIN).args(args).env_remove("WHIPLASH_SOCKET").output().unwrap()
 }
 
 fn vectl_stdin(args: &[&str], stdin: &str) -> Output {
@@ -443,7 +443,7 @@ fn live_error_response_exits_nonzero() {
 fn live_summary_and_env_socket() {
     let s = sock("summary");
     let server = fake_server(&s);
-    let o = Command::new(BIN).args(["state", "--summary"]).env("VIDEO_EDITOR_SOCKET", &s).output().unwrap();
+    let o = Command::new(BIN).args(["state", "--summary"]).env("WHIPLASH_SOCKET", &s).output().unwrap();
     assert!(o.status.success());
     let out = stdout(&o);
     assert!(out.contains("640x360 @ 25/1 fps"), "{out}");

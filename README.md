@@ -1,6 +1,6 @@
-# Video Editor
+# Whiplash
 
-A minimal desktop video editor written in Rust with [GPUI](https://gpui.rs).
+Whiplash is a minimal desktop video editor written in Rust with [GPUI](https://gpui.rs).
 It has a frame-accurate multi-track timeline, linked audio/video clips,
 transparent image overlays, gap management, and a JSON control API so the
 timeline can be inspected and edited from scripts or AI agents.
@@ -20,8 +20,8 @@ in [AGENTS.md](AGENTS.md).
 ## Run
 
 ```sh
-cargo run -p video-editor --release -- samples/av_30fps.mp4 samples/transparent_circle.png
-cargo run -p video-editor --release -- my_project.vproj
+cargo run -p whiplash --release -- samples/av_30fps.mp4 samples/transparent_circle.png
+cargo run -p whiplash --release -- my_project.vproj
 ```
 
 ## Using the editor
@@ -51,8 +51,8 @@ cargo run -p video-editor --release -- my_project.vproj
 
 ## Programmatic control
 
-While the app is running it listens on `/tmp/video-editor.sock` (or
-`$VIDEO_EDITOR_SOCKET`). Every request runs against the same editor state as
+While the app is running it listens on `/tmp/whiplash.sock` (or
+`$WHIPLASH_SOCKET`). Every request runs against the same editor state as
 the UI, and the UI updates immediately.
 
 ```sh

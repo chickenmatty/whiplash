@@ -3,7 +3,7 @@
 //! Transport: newline-delimited JSON. Each line is one [`Request`]; the
 //! server answers each with exactly one line containing a [`Response`].
 //!
-//! Default socket path: `$VIDEO_EDITOR_SOCKET` or `/tmp/video-editor.sock`.
+//! Default socket path: `$WHIPLASH_SOCKET` or `/tmp/whiplash.sock`.
 //!
 //! ```json
 //! {"req":"import","path":"/clips/a.mp4","track":1,"start":0}
@@ -20,8 +20,8 @@ use crate::model::{ClipId, Gap, MediaId, ProxySize, TrackId};
 use crate::time::Frame;
 use crate::timeline::Timeline;
 
-pub const SOCKET_ENV: &str = "VIDEO_EDITOR_SOCKET";
-pub const DEFAULT_SOCKET: &str = "/tmp/video-editor.sock";
+pub const SOCKET_ENV: &str = "WHIPLASH_SOCKET";
+pub const DEFAULT_SOCKET: &str = "/tmp/whiplash.sock";
 
 pub fn socket_path() -> PathBuf {
     std::env::var_os(SOCKET_ENV).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_SOCKET))

@@ -1,7 +1,7 @@
-//! `video-editor`: GPUI desktop video editor.
+//! `whiplash`: GPUI desktop video editor.
 //!
-//! Usage: `video-editor [media files...]` imports files at startup;
-//! `video-editor project.vproj` opens a project.
+//! Usage: `whiplash [media files...]` imports files at startup;
+//! `whiplash project.vproj` opens a project.
 //!
 //! Modules:
 //! * `state`         — `AppState` entity: editor, session, playback, import/save
@@ -38,7 +38,7 @@ use crate::state::AppState;
 use crate::theme::{c, with_alpha};
 
 actions!(
-    video_editor,
+    whiplash,
     [
         Quit,
         Import,
@@ -110,11 +110,11 @@ fn key_bindings() -> Vec<KeyBinding> {
 fn menus() -> Vec<Menu> {
     vec![
         Menu {
-            name: "Video Editor".into(),
+            name: "Whiplash".into(),
             items: vec![
                 MenuItem::action("Project Settings…", OpenProjectSettings),
                 MenuItem::separator(),
-                MenuItem::action("Quit Video Editor", Quit),
+                MenuItem::action("Quit Whiplash", Quit),
             ],
         },
         Menu {
@@ -394,7 +394,7 @@ impl Render for AppState {
 
         div()
             .id("root")
-            .key_context("VideoEditor")
+            .key_context("Whiplash")
             .track_focus(&self.focus)
             .size_full()
             .relative()
@@ -528,7 +528,7 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Video Editor".into()),
+                        title: Some("Whiplash".into()),
                         ..Default::default()
                     }),
                     focus: true,

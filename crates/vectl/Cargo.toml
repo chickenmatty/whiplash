@@ -2,7 +2,7 @@
 name = "vectl"
 version = "0.1.0"
 edition = "2024"
-description = "Inspect and edit video-editor timelines from the command line (live via the app's socket, or offline on .vproj files)"
+description = "Inspect and edit Whiplash timelines from the command line (live via the app's socket, or offline on .vproj files)"
 
 [[bin]]
 name = "vectl"

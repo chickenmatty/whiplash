@@ -7,7 +7,7 @@ or UI automation. The types are in `crates/timeline/src/protocol.rs`
 
 ## Transport
 
-* Unix domain socket at `$VIDEO_EDITOR_SOCKET`, default `/tmp/video-editor.sock`.
+* Unix domain socket at `$WHIPLASH_SOCKET`, default `/tmp/whiplash.sock`.
   The app removes a stale socket file when it starts.
 * Newline-delimited JSON: one `Request` per line, exactly one `Response` line
   back, in order. A connection can carry any number of requests.
@@ -16,7 +16,7 @@ or UI automation. The types are in `crates/timeline/src/protocol.rs`
   slow files don't freeze the UI.
 
 ```sh
-printf '%s\n' '{"req":"state"}' | nc -U /tmp/video-editor.sock
+printf '%s\n' '{"req":"state"}' | nc -U /tmp/whiplash.sock
 # or, more conveniently:
 vectl state --summary
 ```

@@ -12,7 +12,7 @@ the development platform.
 ```
 crates/timeline   model + editing API + undo + settings + protocol types (pure Rust)
 crates/media      ffprobe/ffmpeg, image crate, cpal: probing, frames, thumbnails, audio
-crates/app        GPUI binary `video-editor`
+crates/app        GPUI binary `whiplash`
 crates/vectl      CLI client for the control socket / offline .vproj editing
 samples/          small generated test media (committed)
 docs/             documentation (start at docs/README.md)
@@ -24,7 +24,7 @@ docs/             documentation (start at docs/README.md)
 cargo build --workspace
 cargo test --workspace                        # must stay green
 cargo test -p timeline                        # fast loop for model changes
-cargo run -p video-editor -- samples/av_30fps.mp4 samples/transparent_circle.png
+cargo run -p whiplash -- samples/av_30fps.mp4 samples/transparent_circle.png
 cargo run -p vectl -- state --summary         # inspect the running app
 ```
 
@@ -75,9 +75,9 @@ enable GPUI's `runtime_shaders` feature in `crates/app/Cargo.toml`.
 * Drive and inspect it with `vectl` or raw JSON on the socket (see
   `docs/control-protocol.md`). Read `state` first and use real ids, don't
   guess them.
-* When testing, use your own socket (`VIDEO_EDITOR_SOCKET=/tmp/<unique>.sock`)
+* When testing, use your own socket (`WHIPLASH_SOCKET=/tmp/<unique>.sock`)
   and stop **only the process you started**, by PID. Never
-  `pkill video-editor`: the user may have their own instance open.
+  `pkill whiplash`: the user may have their own instance open.
 * Imports are probed asynchronously. Wait until `state` shows the clips
   before editing them.
 * For UI changes, check the real app (screenshot, and synthetic mouse or key
