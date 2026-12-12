@@ -5,7 +5,12 @@
 //!   the media has one *and it exists on disk*, otherwise the original. The
 //!   existence check is cached for one second, so deleting a proxy file
 //!   makes playback fall back to the original within a second, with no other
-//!   action needed. Audio always plays from the original.
+//!   action needed. Audio always plays from the original. When the project's
+//!   `use_proxies` is off (File ▸ Toggle Proxies, the toolbar's Proxies
+//!   button, `SetUseProxies`), pictures come from the originals while the
+//!   proxies stay attached and on disk.
+//!   `AppState::after_document_change` keeps `ProxyResolver::enabled` in
+//!   step with the document.
 //! * **Job.** Encoding runs on a plain thread (one file at a time, ffmpeg
 //!   itself is multi-threaded). Each finished file is attached with
 //!   `Command::SetMediaProxy`, so the document records it and it can be used
@@ -36,9 +41,16 @@ use crate::theme::{self, c, with_alpha};
 
 const EXISTS_TTL: Duration = Duration::from_secs(1);
 
-#[derive(Default)]
 pub struct ProxyResolver {
     exists: RefCell<HashMap<PathBuf, (bool, Instant)>>,
+    /// Mirror of `Timeline::use_proxies`.
+    pub enabled: bool,
+}
+
+impl Default for ProxyResolver {
+    fn default() -> Self {
+        Self { exists: Default::default(), enabled: true }
+    }
 }
 
 impl ProxyResolver {
@@ -54,14 +66,20 @@ impl ProxyResolver {
         e
     }
 
-    /// The usable proxy of `m`, if any.
+    /// The working proxy of `m` (attached and on disk), if any, whether or
+    /// not proxies are in use.
     pub fn active<'a>(&self, m: &'a Media) -> Option<&'a Proxy> {
         m.proxy.as_ref().filter(|p| self.exists(&p.path))
     }
 
+    /// The proxy pictures of `m` are decoded from right now, if any.
+    pub fn in_use<'a>(&self, m: &'a Media) -> Option<&'a Proxy> {
+        if self.enabled { self.active(m) } else { None }
+    }
+
     /// File to decode for pictures (preview, thumbnails).
     pub fn picture_path(&self, m: &Media) -> PathBuf {
-        self.active(m).map(|p| p.path.clone()).unwrap_or_else(|| m.info.path.clone())
+        self.in_use(m).map(|p| p.path.clone()).unwrap_or_else(|| m.info.path.clone())
     }
 
     /// Forget cached existence checks (after a job writes new files).

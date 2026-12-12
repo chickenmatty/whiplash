@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::*;
-use timeline::{Clip, ClipId, ClipKind, Command, Frame, FrameRate, Gap, TrackId};
+use timeline::{Clip, ClipId, ClipKind, Command, Frame, FrameRate, Gap, Outcome, TrackId};
 
 use crate::context_menu::{MenuAction, MenuItem};
 use crate::images::KEEP_THUMB;
@@ -46,6 +46,9 @@ pub struct ClipDrag {
     pub end: Frame,
     pub snap: Option<Frame>,
     pub valid: bool,
+    /// Alt is held during a move: dropping places a copy and leaves the
+    /// original where it is.
+    pub duplicate: bool,
 }
 
 /// Rubber-band selection started on empty track space or a gap. Corners are
@@ -346,6 +349,7 @@ fn clip_color(clip: &Clip) -> u32 {
         ClipKind::Video => theme::CLIP_VIDEO,
         ClipKind::Audio => theme::CLIP_AUDIO,
         ClipKind::Image => theme::CLIP_IMAGE,
+        ClipKind::Adjustment => theme::CLIP_ADJUSTMENT,
     }
 }
 
@@ -426,6 +430,7 @@ impl AppState {
             Drag::Track(d) if d.active => return CursorStyle::ClosedHand,
             Drag::Clip(d) if d.active => {
                 return match d.mode {
+                    DragMode::Move if d.duplicate => CursorStyle::DragCopy,
                     DragMode::Move => CursorStyle::ClosedHand,
                     _ => CursorStyle::ResizeLeftRight,
                 };
@@ -502,6 +507,7 @@ impl AppState {
                     end: c.end(),
                     snap: None,
                     valid: true,
+                    duplicate: mode == DragMode::Move && ev.modifiers.alt,
                     orig: c,
                 });
             }
@@ -588,6 +594,7 @@ impl AppState {
                 let tl = self.timeline();
                 let Ok(c) = tl.clip(clip) else { return };
                 let can_separate = c.kind == ClipKind::Video && c.linked_audio;
+                let can_grade = c.can_grade();
                 let can_split = self.playhead > c.start && self.playhead < c.end();
                 let track_id = tl.tracks[track].id;
                 if !self.selected_clips.contains(&clip) {
@@ -605,6 +612,8 @@ impl AppState {
                         can_split,
                         MenuAction::SplitAtPlayhead(clip),
                     ),
+                    MenuItem::new("Color…", can_grade, MenuAction::ColorClip(clip)),
+                    MenuItem::new("Add Adjustment Layer Above", true, MenuAction::AddAdjustmentLayer),
                     MenuItem::new("Delete Clip", true, MenuAction::DeleteClip(clip)),
                 ]
             }
@@ -721,6 +730,7 @@ impl AppState {
                     }
                     d.active = true;
                 }
+                d.duplicate = d.mode == DragMode::Move && ev.modifiers.alt;
                 self.update_clip_drag(&mut d, ev.position, !ev.modifiers.platform);
                 self.drag = Drag::Clip(d);
                 self.edge_autoscroll(x);
@@ -766,8 +776,9 @@ impl AppState {
         let fr = g.fr;
         let x = f32::from(pos.x);
         let edge = fr.seconds_to_frame_round(g.secs_at(x) - d.grab_s);
+        // A copy can snap to the original it was dragged from.
         let mut points = if magnet {
-            tl.snap_points(Some(d.clip))
+            tl.snap_points((!d.duplicate).then_some(d.clip))
         } else {
             Vec::new()
         };
@@ -813,7 +824,7 @@ impl AppState {
                     .map(|c| c.end())
                     .max()
                     .unwrap_or(0);
-                let src_lo = if orig.kind == ClipKind::Image {
+                let src_lo = if orig.kind.is_timeless() {
                     0
                 } else {
                     orig.start - orig.source_in
@@ -867,14 +878,15 @@ impl AppState {
             }
         }
         let track_id = tl.tracks.get(d.target_track).map(|t| t.id);
+        let ignore = (!d.duplicate).then_some(d.clip);
         d.valid = d.start >= 0
             && track_id.is_some_and(|t| {
-                tl.is_range_free(t, d.start, d.end, Some(d.clip))
+                tl.is_range_free(t, d.start, d.end, ignore)
                     .unwrap_or(false)
             });
     }
 
-    pub fn on_drag_end(&mut self, _ev: &MouseUpEvent, cx: &mut Context<Self>) {
+    pub fn on_drag_end(&mut self, ev: &MouseUpEvent, cx: &mut Context<Self>) {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         match drag {
             Drag::None => return,
@@ -910,8 +922,24 @@ impl AppState {
                     );
                 }
             }
-            Drag::Clip(d) => {
-                if d.active {
+            Drag::Clip(mut d) => {
+                // Alt may have been pressed or released after the last move.
+                if d.mode == DragMode::Move {
+                    d.duplicate = ev.modifiers.alt;
+                }
+                if d.active && d.duplicate {
+                    let Some(track) = self.timeline().tracks.get(d.target_track).map(|t| t.id) else {
+                        return;
+                    };
+                    // Dropping a copy onto its original fails like any overlap.
+                    if let Ok(Outcome::Clip { clip }) =
+                        self.apply(Command::DuplicateClip { clip: d.clip, track, start: d.start }, cx)
+                    {
+                        self.selected_clips = vec![clip];
+                        self.selected_track = Some(track);
+                        self.info(format!("Duplicated {}", d.orig.name), cx);
+                    }
+                } else if d.active {
                     let tl = self.timeline();
                     let Some(track) = tl.tracks.get(d.target_track).map(|t| t.id) else {
                         return;
@@ -1134,7 +1162,7 @@ impl AppState {
                 .cloned()
                 .collect();
             for clip in clips {
-                let dragged = active_drag.as_ref().is_some_and(|d| d.clip == clip.id);
+                let dragged = active_drag.as_ref().is_some_and(|d| d.clip == clip.id && !d.duplicate);
                 self.paint_clip(&mut s, &g, &clip, y, dragged, lanes);
             }
         }
@@ -1180,6 +1208,7 @@ impl AppState {
             s.set_mask(None);
             let fr = g.fr;
             let label = match d.mode {
+                DragMode::Move if d.duplicate => format!("+ {}  ({}f)", fr.timecode(d.start), d.start),
                 DragMode::Move => format!("{}  ({}f)", fr.timecode(d.start), d.start),
                 DragMode::TrimStart => {
                     format!("in {}  dur {}f", fr.timecode(d.start), d.end - d.start)
@@ -1330,7 +1359,7 @@ impl AppState {
         // Thumbnails come from the proxy when one exists; waveforms always
         // from the original (proxies have no audio).
         let pic_path = self.proxies.picture_path(&media);
-        let on_proxy = self.proxies.active(&media).is_some();
+        let on_proxy = self.proxies.in_use(&media).is_some();
         let path = media.info.path.clone();
 
         s.set_mask(Some(mask));
@@ -1344,9 +1373,28 @@ impl AppState {
                 let sb = content_bottom - theme::LINKED_AUDIO_H;
                 (sb, Some((sb, content_bottom)))
             }
-            ClipKind::Video | ClipKind::Image => (content_bottom, None),
+            ClipKind::Video | ClipKind::Image | ClipKind::Adjustment => (content_bottom, None),
             ClipKind::Audio => (content_top, Some((content_top, content_bottom))),
         };
+        // Adjustment layers: vertical bands and a caption instead of pictures.
+        if clip.kind == ClipKind::Adjustment && !dragged {
+            let area = rect(x0, content_top, x1, content_bottom).intersect(&mask);
+            s.set_mask(Some(area));
+            let mut x = x0.max(g.left - 12.0);
+            let mut i = ((x - x0) / 12.0).floor() as i64;
+            x = x0 + i as f32 * 12.0;
+            while x < x1.min(g.right()) {
+                if i % 2 == 0 {
+                    s.quad(rect(x, content_top, x + 6.0, content_bottom), with_alpha(base, 0.18));
+                }
+                x += 12.0;
+                i += 1;
+            }
+            if content_bottom - content_top > 14.0 {
+                s.text(x0.max(g.left) + 6.0, content_top + 4.0, "Adjustment layer · grades tracks below".to_string(), 10.0, with_alpha(c(0xffffff), 0.7));
+            }
+            s.set_mask(Some(mask));
+        }
 
         // Visible horizontal span of the clip.
         let vx0 = x0.max(g.left);
@@ -1498,6 +1546,7 @@ impl AppState {
             ClipKind::Video => "V",
             ClipKind::Audio => "A",
             ClipKind::Image => "IMG",
+            ClipKind::Adjustment => "ADJ",
         };
         let label = format!("{}  ·  {}  ·  {}f", clip.name, kind, clip.duration);
         s.text(
@@ -1508,17 +1557,30 @@ impl AppState {
             with_alpha(c(0xffffff), alpha.max(0.6)),
         );
 
-        // Proxy badge: an amber "PROXY" pill pinned to the top-right corner
-        // of the visible part of the clip, drawn over the label.
+        // Badges pinned to the top-right corner of the visible part of the
+        // clip, drawn over the label: "PROXY" (amber) when it plays from a
+        // proxy, then "COLOR" when a clip or source grade applies.
+        let mut bx1 = x1.min(g.right()) - 4.0;
         if on_proxy && clip.kind == ClipKind::Video {
             const BADGE_W: f32 = 40.0;
             let vx1 = x1.min(g.right());
             if vx1 - vx0 >= BADGE_W + 8.0 {
+                bx1 = vx1 - 4.0 - BADGE_W - 4.0;
                 let bx1 = vx1 - 4.0;
                 let by = y + 3.5;
                 let badge = rect(bx1 - BADGE_W, by, bx1, by + theme::CLIP_LABEL_H - 3.0);
                 s.rquad(badge, with_alpha(c(theme::PROXY_BADGE), alpha), 3.0, Some((ca(0x00000066), 1.0)));
                 s.text(bx1 - BADGE_W + 5.0, by - 0.5, "PROXY", 9.5, with_alpha(c(0x1b1600), alpha));
+            }
+        }
+        let graded = clip.grade().is_some() || (clip.has_picture() && media.color.as_ref().is_some_and(|c| !c.is_identity()));
+        if graded {
+            const BADGE_W: f32 = 40.0;
+            if bx1 - vx0 >= BADGE_W + 4.0 {
+                let by = y + 3.5;
+                let badge = rect(bx1 - BADGE_W, by, bx1, by + theme::CLIP_LABEL_H - 3.0);
+                s.rquad(badge, with_alpha(c(theme::COLOR_BADGE), alpha), 3.0, Some((ca(0x00000066), 1.0)));
+                s.text(bx1 - BADGE_W + 5.0, by - 0.5, "COLOR", 9.5, with_alpha(c(0x0b1a20), alpha));
             }
         }
 

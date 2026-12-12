@@ -41,6 +41,7 @@ vectl proxies --scale 0.5          # 3/4 = 0.75, 1/4 = 0.25
 vectl proxies --height 540 --media 1 4
 vectl proxies --scale 0.5 --force  # re-encode videos that already have one
 vectl proxies --cancel             # live only
+vectl use-proxies off              # play the originals; proxies stay attached (`on` to switch back)
 
 # Export (live: background job, `--wait` blocks until it ends; offline: renders now)
 vectl export final.mp4 --wait     # codec/quality come from `vectl settings`
@@ -71,7 +72,19 @@ vectl trim-end 5 4s               # exclusive end frame
 vectl set-duration 5 45
 vectl split 5 120
 vectl separate-audio 5
+vectl duplicate 5 --track 2 --start 300    # copy; fails on overlap
+vectl paste 5 6 --track 2 --start 10s      # copy clips 5 and 6 there, overwriting
 vectl delete 5
+
+# Colour correction (values merge with the current grade; --reset starts over)
+vectl color 5 --exposure 0.5 --contrast 0.2 --saturation -0.3
+vectl color 5 --curve master=0:0.05,0.5:0.55,1:1 --curve red=0:0,1:0.95
+vectl color 1 --media --hue -10          # source grade: every clip of media 1
+vectl color 5 --range blues:sat=-0.5 --range '#ff8800:hue=10,width=40'
+vectl color 5 --range blues:off          # colour ranges: preset, hex or hue in degrees
+vectl color 5 --reset                    # remove the clip's grade
+vectl adjust --start 3s --duration 2s    # adjustment layer on a new top track
+vectl color 12 --saturation=-1           # ...then grade it (id from the outcome)
 
 # Gaps
 vectl delete-gap 2 30             # close the gap containing frame 30 on track 2

@@ -327,3 +327,61 @@ fn replace_repairs_id_counter() {
     assert_eq!(ed.timeline().tracks.iter().filter(|t| t.id == track).count(), 1);
     assert!(ed.timeline().media.iter().all(|m| m.id.0 != track.0));
 }
+
+#[test]
+fn copy_paste_command_shapes() {
+    round_trip(
+        &Command::DuplicateClip { clip: ClipId(3), track: TrackId(2), start: 40 },
+        json!({"op":"duplicate_clip","clip":3,"track":2,"start":40}),
+    );
+    let tpl = ClipTemplate {
+        media: MediaId(1),
+        kind: ClipKind::Video,
+        name: "a.mp4".into(),
+        offset: 0,
+        track_offset: 1,
+        duration: 30,
+        source_in: 12,
+        linked_audio: true,
+        color: None,
+    };
+    round_trip(
+        &Command::PasteClips { track: TrackId(2), start: 90, clips: vec![tpl] },
+        json!({"op":"paste_clips","track":2,"start":90,"clips":[{"media":1,"kind":"video","name":"a.mp4",
+            "offset":0,"track_offset":1,"duration":30,"source_in":12,"linked_audio":true}]}),
+    );
+    let c: ClipTemplate =
+        serde_json::from_value(json!({"media":4,"kind":"image","name":"p.png","duration":10})).unwrap();
+    assert_eq!((c.offset, c.track_offset, c.source_in, c.linked_audio), (0, 0, 0, false));
+    round_trip(&Outcome::Clips { clips: vec![ClipId(7), ClipId(8)] }, json!({"result":"clips","clips":[7,8]}));
+}
+
+#[test]
+fn color_command_shapes() {
+    let grade = ColorCorrection { exposure: 0.5, saturation: -1.0, ..Default::default() };
+    round_trip(
+        &Command::SetClipColor { clip: ClipId(5), color: Some(grade.clone()) },
+        json!({"op":"set_clip_color","clip":5,"color":{"exposure":0.5,"saturation":-1.0}}),
+    );
+    round_trip(&Command::SetMediaColor { media: MediaId(1), color: None }, json!({"op":"set_media_color","media":1,"color":null}));
+    round_trip(
+        &Command::AddAdjustmentLayer { track: None, index: Some(0), start: 90, duration: Some(60), color: Some(grade) },
+        json!({"op":"add_adjustment_layer","track":null,"index":0,"start":90,"duration":60,
+            "color":{"exposure":0.5,"saturation":-1.0}}),
+    );
+    let c: ColorCorrection = serde_json::from_value(json!({"curves":{"red":[{"x":0,"y":0.1},{"x":1,"y":1}]}})).unwrap();
+    assert_eq!(c.curves.red.0, vec![CurvePoint::new(0.0, 0.1), CurvePoint::new(1.0, 1.0)]);
+    assert!(c.curves.master.is_identity());
+    let c: ColorCorrection =
+        serde_json::from_value(json!({"colors":[{"target":"greens","lightness":0.2},{"target":{"hue":200,"width":30},"saturation":1}]}))
+            .unwrap();
+    assert_eq!(c.colors.len(), 2);
+    assert_eq!(c.colors[0].target, ColorTarget::Preset(ColorPreset::Greens));
+    assert_eq!(c.colors[1].target, ColorTarget::Custom { hue: 200.0, width: 30.0 });
+    assert!(serde_json::from_value::<ColorCorrection>(json!({"colors":[{"target":"purples"}]})).is_err());
+}
+
+#[test]
+fn use_proxies_command_shape() {
+    round_trip(&Command::SetUseProxies { enabled: false }, json!({"op":"set_use_proxies","enabled":false}));
+}

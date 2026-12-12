@@ -10,6 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::color::ColorCorrection;
 use crate::model::*;
 use crate::time::Frame;
 use crate::timeline::{EditError, EditResult, Timeline};
@@ -41,6 +42,14 @@ pub enum Command {
     SetDuration { clip: ClipId, duration: Frame },
     SplitClip { clip: ClipId, at: Frame },
     SeparateAudio { clip: ClipId },
+    /// Copy of `clip` (same source window) placed at `start` on `track`.
+    /// Fails on overlap, like `move_clip`.
+    DuplicateClip { clip: ClipId, track: TrackId, start: Frame },
+    /// Places clipboard clips at `start` on `track` (and the tracks below it
+    /// for `track_offset > 0`, creating missing ones), overwriting whatever
+    /// is in their way: covered clips are removed, partly covered ones
+    /// trimmed or split.
+    PasteClips { track: TrackId, start: Frame, clips: Vec<ClipTemplate> },
     DeleteGap { track: TrackId, frame: Frame },
     DeleteAllGapsInTrack { track: TrackId },
     DeleteAllGaps,
@@ -50,6 +59,28 @@ pub enum Command {
     SetProjectSettings {
         #[serde(flatten)]
         change: crate::settings::SettingsChange,
+    },
+    /// Use proxies for preview and thumbnails (`true`, the default) or
+    /// play from the originals; attached proxies are kept either way.
+    SetUseProxies { enabled: bool },
+    /// Set a clip's colour correction (`null` or `{}` removes it). Works on
+    /// video, image and adjustment-layer clips.
+    SetClipColor { clip: ClipId, #[serde(default)] color: Option<ColorCorrection> },
+    /// Set the colour correction of a video or image source, applied to
+    /// every clip of it before the clip's own (`null` removes it).
+    SetMediaColor { media: MediaId, #[serde(default)] color: Option<ColorCorrection> },
+    /// Add an adjustment layer at `start` (default 5 s long): on `track` if
+    /// given, else on a new track inserted at `index` (default 0, the top).
+    AddAdjustmentLayer {
+        #[serde(default)]
+        track: Option<TrackId>,
+        #[serde(default)]
+        index: Option<usize>,
+        start: Frame,
+        #[serde(default)]
+        duration: Option<Frame>,
+        #[serde(default)]
+        color: Option<ColorCorrection>,
     },
     /// Attach a proxy file to a video media item (`null` detaches it).
     SetMediaProxy { media: MediaId, #[serde(default)] proxy: Option<Proxy> },
@@ -66,6 +97,7 @@ pub enum Outcome {
     Track { track: TrackId },
     Clip { clip: ClipId },
     Split { left: ClipId, right: ClipId },
+    Clips { clips: Vec<ClipId> },
     Gap { gap: Gap },
     Count { count: usize },
     Batch { outcomes: Vec<Outcome> },
@@ -123,9 +155,26 @@ impl Command {
                 Outcome::Split { left, right }
             }
             SeparateAudio { clip } => Outcome::Clip { clip: tl.separate_audio(*clip)? },
+            DuplicateClip { clip, track, start } => Outcome::Clip { clip: tl.duplicate_clip(*clip, *track, *start)? },
+            PasteClips { track, start, clips } => Outcome::Clips { clips: tl.paste_clips(*track, *start, clips)? },
             DeleteGap { track, frame } => Outcome::Gap { gap: tl.delete_gap(*track, *frame)? },
             DeleteAllGapsInTrack { track } => Outcome::Count { count: tl.delete_all_gaps_in_track(*track)? },
             DeleteAllGaps => Outcome::Count { count: tl.delete_all_gaps() },
+            SetUseProxies { enabled } => {
+                tl.set_use_proxies(*enabled);
+                Outcome::None
+            }
+            SetClipColor { clip, color } => {
+                tl.set_clip_color(*clip, color.clone())?;
+                Outcome::None
+            }
+            SetMediaColor { media, color } => {
+                tl.set_media_color(*media, color.clone())?;
+                Outcome::None
+            }
+            AddAdjustmentLayer { track, index, start, duration, color } => {
+                Outcome::Clip { clip: tl.add_adjustment_layer(*track, *index, *start, *duration, color.clone())? }
+            }
             SetMediaProxy { media, proxy } => {
                 tl.set_media_proxy(*media, proxy.clone())?;
                 Outcome::None

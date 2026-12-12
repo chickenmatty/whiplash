@@ -9,6 +9,7 @@ fn kind(k: ClipKind) -> &'static str {
         ClipKind::Video => "video",
         ClipKind::Audio => "audio",
         ClipKind::Image => "image",
+        ClipKind::Adjustment => "adjst",
     }
 }
 
@@ -17,7 +18,41 @@ fn media_kind(k: MediaKind) -> &'static str {
         MediaKind::Video => "video",
         MediaKind::Audio => "audio",
         MediaKind::Image => "image",
+        MediaKind::Adjustment => "adjst",
     }
+}
+
+/// `exposure +0.50, saturation -1.00, curves master` style list of what a
+/// correction changes.
+fn grade_summary(cc: &timeline::ColorCorrection) -> String {
+    let mut parts: Vec<String> = timeline::color::Param::ALL
+        .iter()
+        .filter(|p| cc.get(**p) != 0.0)
+        .map(|p| format!("{} {:+.2}", p.name().to_lowercase(), cc.get(*p)))
+        .collect();
+    let curves: Vec<&str> = ["master", "red", "green", "blue"]
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !cc.curves.channel(*i).is_identity())
+        .map(|(_, n)| *n)
+        .collect();
+    if !curves.is_empty() {
+        parts.push(format!("curves {}", curves.join("+")));
+    }
+    for r in &cc.colors {
+        let name = match r.target {
+            timeline::ColorTarget::Preset(p) => p.name().to_lowercase(),
+            timeline::ColorTarget::Custom { hue, width } => format!("{hue:.0}°±{:.0}", width / 2.0),
+        };
+        let mut f = Vec::new();
+        for (k, v) in [("hue", r.hue), ("sat", r.saturation), ("light", r.lightness)] {
+            if v != 0.0 {
+                f.push(format!("{k} {v:+.2}"));
+            }
+        }
+        parts.push(format!("{name} [{}]", f.join(" ")));
+    }
+    parts.join(", ")
 }
 
 pub fn summary(tl: &Timeline, session: Option<&SessionState>) -> String {
@@ -36,6 +71,9 @@ pub fn summary(tl: &Timeline, session: Option<&SessionState>) -> String {
         tc(tl.duration())
     );
     let _ = writeln!(o, "Encoding: {}", tl.encoding.summary());
+    if !tl.use_proxies {
+        let _ = writeln!(o, "Proxies: off (pictures play from the original files)");
+    }
     if let Some(s) = session {
         let sel: Vec<String> = s.selected_clips.iter().map(|c| c.to_string()).collect();
         let _ = writeln!(
@@ -77,6 +115,9 @@ pub fn summary(tl: &Timeline, session: Option<&SessionState>) -> String {
                 if m.info.has_alpha { "yes" } else { "no" },
                 m.info.path.display()
             );
+            if let Some(cc) = m.color.as_ref().filter(|c| !c.is_identity()) {
+                let _ = writeln!(o, "         color {}", grade_summary(cc));
+            }
             if let Some(p) = &m.proxy {
                 let state = if p.path.is_file() { "" } else { " (missing: using original)" };
                 let _ = writeln!(o, "         proxy {}x{} {}{state}", p.width, p.height, p.path.display());
@@ -119,6 +160,9 @@ pub fn summary(tl: &Timeline, session: Option<&SessionState>) -> String {
                     c.media.0,
                     c.name
                 );
+                if let Some(cc) = c.grade() {
+                    let _ = writeln!(o, "         color {}", grade_summary(cc));
+                }
             }
         }
         let gaps = tl.gaps(t.id).unwrap_or_default();

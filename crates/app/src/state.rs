@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use gpui::*;
 use media::{AudioEngine, AudioSegment, FrameServer, ReadyCallback, Thumbnailer};
 use timeline::{
-    ClipId, Command, EditError, Editor, Frame, MediaInfo, Outcome, SessionState, Timeline, TrackId,
+    ClipId, ClipTemplate, Command, EditError, Editor, Frame, MediaInfo, Outcome, SessionState, Timeline,
+    TrackId,
 };
 
 use crate::context_menu::ContextMenu;
@@ -145,6 +146,10 @@ pub struct AppState {
     /// closes it. Mutually exclusive with `selected_clips`.
     pub selected_gap: Option<timeline::Gap>,
     pub selected_track: Option<TrackId>,
+    /// Clips copied with Cmd+C/Cmd+X, relative to the earliest one. Holds
+    /// media ids and frames of the current document, so it is cleared when
+    /// a project is opened or the frame rate changes.
+    pub clipboard: Vec<ClipTemplate>,
     /// Timeline zoom.
     pub pps: f64,
     /// Horizontal scroll in pixels (timeline x of the left lane edge).
@@ -182,6 +187,17 @@ pub struct AppState {
     pub last_export_dir: Option<PathBuf>,
     pub proxy_dialog: Option<crate::proxies::ProxyDraft>,
     pub proxy_focus: FocusHandle,
+    /// Color panel state (open, scope, uncommitted drag).
+    pub color: crate::color_panel::ColorPanel,
+    /// Colour-corrected preview frames.
+    pub grade_cache: crate::preview::GradeCache,
+    /// Focus of the Color panel's hex field.
+    pub color_hex_focus: FocusHandle,
+    /// The preview canvas (window coordinates) and its layers as last
+    /// painted, bottom first: ungraded frame and its corrections. Used by
+    /// the eyedropper.
+    pub preview_bounds: Bounds<Pixels>,
+    pub pick_layers: Vec<(Arc<media::VideoFrame>, Vec<timeline::ColorCorrection>)>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -214,6 +230,7 @@ impl AppState {
             selected_clips: Vec::new(),
             selected_gap: None,
             selected_track: None,
+            clipboard: Vec::new(),
             pps: 100.0,
             scroll_x: 0.0,
             scroll_y: 0.0,
@@ -240,6 +257,11 @@ impl AppState {
             last_export_dir: None,
             proxy_dialog: None,
             proxy_focus: cx.focus_handle(),
+            color: Default::default(),
+            grade_cache: Default::default(),
+            color_hex_focus: cx.focus_handle(),
+            preview_bounds: Bounds::default(),
+            pick_layers: Vec::new(),
             _tasks: vec![ready_task, control_task],
         }
     }
@@ -332,11 +354,13 @@ impl AppState {
         if rate != self.playhead_rate {
             self.playhead = timeline::settings::convert_frame(self.playhead, self.playhead_rate, rate);
             self.playhead_rate = rate;
+            self.clipboard.clear();
             if let Drag::Clip(_) = self.drag {
                 self.drag = Drag::None;
             }
         }
         let tl = self.editor.timeline();
+        self.proxies.enabled = tl.use_proxies;
         self.selected_clips.retain(|id| tl.clip(*id).is_ok());
         // A selected gap survives only if it still exists exactly.
         if let Some(gap) = self.selected_gap {
@@ -355,6 +379,17 @@ impl AppState {
         if let Drag::Clip(d) = &self.drag {
             if tl.clip(d.clip).is_err() {
                 self.drag = Drag::None;
+            }
+        }
+        // A colour drag on something that was removed (undo, socket) ends.
+        if let Some((target, _)) = &self.color.live {
+            let gone = match target {
+                crate::color_panel::GradeTarget::Clip(c) => tl.clip(*c).is_err(),
+                crate::color_panel::GradeTarget::Media(m) => tl.media(*m).is_err(),
+            };
+            if gone {
+                self.color.live = None;
+                self.color.drag = None;
             }
         }
         if self.playing {
@@ -439,6 +474,74 @@ impl AppState {
                 format!("Split at {}", self.timeline().frame_rate.timecode(at)),
                 cx,
             );
+        }
+    }
+
+    /// Copies the selected clips to the clipboard. Returns how many.
+    pub fn copy_selected(&mut self, cx: &mut Context<Self>) -> usize {
+        let tl = self.editor.timeline();
+        let clips = self
+            .selected_clips
+            .iter()
+            .filter_map(|id| Some((tl.locate(*id).ok()?.0, tl.clip(*id).ok()?)));
+        let templates = ClipTemplate::from_clips(clips);
+        let n = templates.len();
+        if n == 0 {
+            self.info("No clips selected", cx);
+        } else {
+            self.clipboard = templates;
+            self.info(format!("Copied {n} clip{}", plural(n)), cx);
+        }
+        n
+    }
+
+    /// Copies the selected clips, then deletes them (one undo step).
+    pub fn cut_selected(&mut self, cx: &mut Context<Self>) {
+        let n = self.copy_selected(cx);
+        if n == 0 {
+            return;
+        }
+        let commands = self.selected_clips.iter().map(|c| Command::DeleteClip { clip: *c }).collect();
+        if self.apply(Command::Batch { commands }, cx).is_ok() {
+            self.selected_clips.clear();
+            self.info(format!("Cut {n} clip{}", plural(n)), cx);
+        }
+    }
+
+    /// Pastes the clipboard at the playhead on the selected track,
+    /// overwriting what is there. The pasted clips become the selection and
+    /// the playhead moves to their end, so repeated pastes line up.
+    pub fn paste_at_playhead(&mut self, cx: &mut Context<Self>) {
+        if self.clipboard.is_empty() {
+            self.info("Clipboard is empty (copy clips with Cmd+C)", cx);
+            return;
+        }
+        let tl = self.editor.timeline();
+        let Some(track) = self.selected_track.filter(|t| tl.track(*t).is_ok()).or(tl.tracks.first().map(|t| t.id))
+        else {
+            self.info("Add a track to paste into", cx);
+            return;
+        };
+        let start = self.playhead;
+        let end = start + self.clipboard.iter().map(|t| t.offset + t.duration).max().unwrap_or(0);
+        let cmd = Command::PasteClips { track, start, clips: self.clipboard.clone() };
+        if let Ok(Outcome::Clips { clips }) = self.apply(cmd, cx) {
+            let n = clips.len();
+            self.selected_clips = clips;
+            self.selected_gap = None;
+            self.selected_track = Some(track);
+            self.seek(end, cx);
+            self.ensure_playhead_visible();
+            self.info(format!("Pasted {n} clip{}", plural(n)), cx);
+        }
+    }
+
+    /// Switches proxy playback on or off (one undo step); the proxies stay
+    /// attached and on disk.
+    pub fn toggle_proxies(&mut self, cx: &mut Context<Self>) {
+        let enabled = !self.timeline().use_proxies;
+        if self.apply(Command::SetUseProxies { enabled }, cx).is_ok() {
+            self.info(if enabled { "Using proxies" } else { "Proxies off: playing the original files" }, cx);
         }
     }
 
@@ -614,6 +717,7 @@ impl AppState {
         match &r {
             Ok(()) => {
                 self.project_path = Some(path.to_path_buf());
+                crate::recent::add(path, cx);
                 self.info(format!("Saved {}", path.display()), cx);
             }
             Err(e) => self.error(e.clone(), cx),
@@ -634,9 +738,11 @@ impl AppState {
             Ok(()) => {
                 self.pause(cx);
                 self.project_path = Some(path.to_path_buf());
+                crate::recent::add(path, cx);
                 self.selected_clips.clear();
                 self.selected_gap = None;
                 self.selected_track = None;
+                self.clipboard.clear();
                 self.playhead = 0;
                 self.scroll_x = 0.0;
                 self.scroll_y = 0.0;
@@ -916,4 +1022,8 @@ pub fn probe_safely(path: &Path) -> Result<MediaInfo, String> {
         Ok(Err(e)) => Err(format!("{e:#}")),
         Err(_) => Err("media backend panicked while probing".into()),
     }
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
 }

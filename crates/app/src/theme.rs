@@ -40,12 +40,15 @@ pub const SNAP: u32 = 0xffd23f;
 pub const SELECTED_OUTLINE: u32 = 0xffffff;
 /// Fill of the "PROXY" badge on clips that play from a proxy.
 pub const PROXY_BADGE: u32 = 0xffcf6b;
+/// Fill of the "COLOR" badge on colour-corrected clips.
+pub const COLOR_BADGE: u32 = 0x8fdcf0;
 
 // Clip kinds
 pub const CLIP_VIDEO_LINKED: u32 = 0x2f6fdb;
 pub const CLIP_VIDEO: u32 = 0x6a4fc9;
 pub const CLIP_AUDIO: u32 = 0x2a9d68;
 pub const CLIP_IMAGE: u32 = 0xc98a2e;
+pub const CLIP_ADJUSTMENT: u32 = 0xa5568e;
 pub const WAVEFORM: u32 = 0xbff5da;
 pub const LINKED_AUDIO_STRIP: u32 = 0x1f6e4c;
 

@@ -137,6 +137,9 @@ pub struct Context {
     /// non-BT.709 material converted). Media that isn't here is taken as
     /// BT.709.
     pub color: HashMap<MediaId, Colorimetry>,
+    /// Folder holding the colour-correction LUTs (see [`crate::color::write_lut`],
+    /// which [`export`] calls for every graded clip before rendering).
+    pub lut_dir: PathBuf,
 }
 
 fn secs(s: f64) -> String {
@@ -187,7 +190,7 @@ pub fn plan_window(tl: &Timeline, ctx: &Context, a: Frame, b: Frame) -> anyhow::
     let mut layers = 0;
 
     // Bottom track first, so upper tracks end up on top.
-    for track in tl.tracks.iter().rev() {
+    for (ti, track) in tl.tracks.iter().enumerate().rev() {
         for clip in &track.clips {
             let (lo, hi) = (clip.start.max(a), clip.end().min(b));
             if lo >= hi {
@@ -217,7 +220,7 @@ pub fn plan_window(tl: &Timeline, ctx: &Context, a: Frame, b: Frame) -> anyhow::
                 // is what the output is tagged with. HDR is tone mapped to SDR
                 // after scaling: the tone mapper is slow at full resolution.
                 let color = ctx.color.get(&m.id).copied().unwrap_or_default();
-                let (matrix, tail) = match (color.hdr, color.to_bt709_filter(), image, m.info.has_alpha) {
+                let (matrix, mut tail) = match (color.hdr, color.to_bt709_filter(), image, m.info.has_alpha) {
                     (Some(hdr), ..) => ("", format!(",{}", hdr.tonemap_filter())),
                     (None, _, true, alpha) => (
                         ":out_color_matrix=bt709:out_range=tv",
@@ -227,6 +230,7 @@ pub fn plan_window(tl: &Timeline, ctx: &Context, a: Frame, b: Frame) -> anyhow::
                     (None, None, false, true) => ("", ",format=yuva420p".into()),
                     (None, None, false, false) => ("", String::new()),
                 };
+                tail.push_str(&grade_filter(tl, ctx, ti, clip, lo, hi, a, m.info.has_alpha));
                 let src = if image {
                     format!("[{idx}:v:0]fps={rate},")
                 } else {
@@ -293,6 +297,55 @@ pub fn plan_window(tl: &Timeline, ctx: &Context, a: Frame, b: Frame) -> anyhow::
         picture_clips,
         audio_clips,
     })
+}
+
+/// Quotes a path for a filter option value.
+fn filter_path(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "\\\\").replace('\'', "'\\\\\\''");
+    format!("'{s}'")
+}
+
+/// Filters that colour correct the piece `[lo, hi)` of `clip` (on the
+/// track at `ti`) in a window starting at `a`, or `""` if nothing grades
+/// it. The piece arrives as BT.709 limited-range YUV (see `plan_window`)
+/// and leaves the same way. In between it is RGB, graded by one `lut3d`
+/// per run of frames with the same corrections, each enabled only while
+/// its run is on screen.
+#[allow(clippy::too_many_arguments)]
+fn grade_filter(tl: &Timeline, ctx: &Context, ti: usize, clip: &Clip, lo: Frame, hi: Frame, a: Frame, alpha: bool) -> String {
+    let runs: Vec<_> = tl.grade_runs(ti, clip, lo, hi).into_iter().filter(|(.., g)| !g.is_empty()).collect();
+    if runs.is_empty() {
+        return String::new();
+    }
+    let fr = tl.frame_rate;
+    let (rgb, yuv) = if alpha { ("gbrap", "yuva420p") } else { ("gbrp", "yuv420p") };
+    let mut out = format!(",scale=in_color_matrix=bt709:in_range=tv,format={rgb}");
+    let whole = runs.len() == 1 && runs[0].0 == lo && runs[0].1 == hi;
+    for (s, e, chain) in &runs {
+        let path = filter_path(&crate::color::lut_path(&ctx.lut_dir, chain));
+        out.push_str(&format!(",lut3d=file={path}:interp=tetrahedral"));
+        if !whole {
+            let on = fr.frame_to_seconds(s - a) - fr.frame_duration() / 2.0;
+            let off = fr.frame_to_seconds(e - a) - fr.frame_duration() / 2.0;
+            out.push_str(&format!(":enable='between(t,{},{})'", secs(on), secs(off)));
+        }
+    }
+    out.push_str(&format!(",scale=out_color_matrix=bt709:out_range=tv,format={yuv}"));
+    out
+}
+
+/// Writes the LUT of every colour-corrected run of every picture clip.
+fn write_luts(tl: &Timeline, dir: &Path) -> anyhow::Result<()> {
+    for (ti, track) in tl.tracks.iter().enumerate().filter(|(_, t)| !t.hidden) {
+        for clip in track.clips.iter().filter(|c| c.has_picture()) {
+            for (.., chain) in tl.grade_runs(ti, clip, clip.start, clip.end()) {
+                if !chain.is_empty() {
+                    crate::color::write_lut(dir, &chain).with_context(|| format!("cannot write a LUT in {}", dir.display()))?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 // ----------------------------------------------------------------------
@@ -471,7 +524,11 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> anyhow::Result<Self> {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!("whiplash-export-{}-{nanos}", std::process::id()));
+        // The clock alone is not unique: macOS reports microseconds, and two
+        // exports started together would share (and delete) one folder.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("whiplash-export-{}-{nanos}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
         Ok(Self(dir))
     }
@@ -635,7 +692,8 @@ fn render(
 ) -> anyhow::Result<()> {
     let total = tl.duration();
     let fr = tl.frame_rate;
-    let ctx = Context { stills: render_stills(tl, temp)?, color: find_color(tl) };
+    write_luts(tl, temp)?;
+    let ctx = Context { stills: render_stills(tl, temp)?, color: find_color(tl), lut_dir: temp.to_path_buf() };
 
     // ---- Audio pass -----------------------------------------------------
     let has_audio = !items(tl, Pass::Audio).is_empty();

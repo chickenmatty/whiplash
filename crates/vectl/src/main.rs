@@ -128,8 +128,84 @@ enum Cmd {
     Split { clip: u64, at: FrameArg },
     /// Delete a clip (leaves a gap).
     Delete { clip: u64 },
+    /// Place a copy of a clip at START on TRACK (fails on overlap).
+    Duplicate {
+        clip: u64,
+        #[arg(long)]
+        track: u64,
+        #[arg(long)]
+        start: FrameArg,
+    },
+    /// Copy clips and paste them at START on TRACK, keeping their
+    /// arrangement and overwriting whatever is in the way.
+    Paste {
+        #[arg(required = true)]
+        clips: Vec<u64>,
+        #[arg(long)]
+        track: u64,
+        #[arg(long)]
+        start: FrameArg,
+    },
     /// Split a linked video clip's audio into its own clip.
     SeparateAudio { clip: u64 },
+    /// Colour correct a clip (video, image or adjustment layer), or with
+    /// --media the source every clip of it shares. Values given replace the
+    /// current ones and the others are kept; --reset starts from none.
+    Color {
+        /// Clip id (media id with --media).
+        id: u64,
+        #[arg(long)]
+        media: bool,
+        #[arg(long)]
+        reset: bool,
+        /// Stops, -4..4.
+        #[arg(long, allow_hyphen_values = true)]
+        exposure: Option<f32>,
+        /// -1..1.
+        #[arg(long, allow_hyphen_values = true)]
+        contrast: Option<f32>,
+        /// -1..1.
+        #[arg(long, allow_hyphen_values = true)]
+        highlights: Option<f32>,
+        /// -1..1.
+        #[arg(long, allow_hyphen_values = true)]
+        shadows: Option<f32>,
+        /// Degrees, -180..180.
+        #[arg(long, allow_hyphen_values = true)]
+        hue: Option<f32>,
+        /// -1 (greyscale)..1.
+        #[arg(long, allow_hyphen_values = true)]
+        saturation: Option<f32>,
+        /// -1 (black)..1 (white).
+        #[arg(long, allow_hyphen_values = true)]
+        lightness: Option<f32>,
+        /// A curve as CHANNEL=X:Y,X:Y,… with CHANNEL master, red, green or
+        /// blue and points in 0..1; `CHANNEL=` straightens it. Repeatable.
+        #[arg(long, value_name = "CHANNEL=POINTS")]
+        curve: Vec<String>,
+        /// Hue / saturation / lightness of one colour range, as
+        /// TARGET:KEY=V,… TARGET is a preset (reds, yellows, greens, cyans,
+        /// blues, magentas), a hue in degrees or a hex colour (#ff8800) for
+        /// a custom range; KEY is hue (-180..180), sat (-1..1), light
+        /// (-1..1) or width (custom ranges, 10..180, default 60).
+        /// TARGET:off removes the range. Repeatable.
+        #[arg(long, value_name = "TARGET:KEY=V,…", allow_hyphen_values = true)]
+        range: Vec<String>,
+    },
+    /// Add an adjustment layer: it colour corrects every track below it
+    /// while it covers them. Goes on a new track at --index (default 0,
+    /// the top) unless --track is given. Set its correction with `color`.
+    Adjust {
+        #[arg(long)]
+        start: FrameArg,
+        /// Default 5 s.
+        #[arg(long)]
+        duration: Option<FrameArg>,
+        #[arg(long, conflicts_with = "index")]
+        track: Option<u64>,
+        #[arg(long)]
+        index: Option<usize>,
+    },
     /// Close the gap containing FRAME on TRACK.
     DeleteGap { track: u64, frame: FrameArg },
     /// Close all gaps (on one track with --track).
@@ -197,6 +273,12 @@ enum Cmd {
         #[arg(long)]
         cancel: bool,
     },
+    /// Play pictures from the attached proxies (`on`, the default) or from
+    /// the original files (`off`). The proxies stay attached and on disk.
+    UseProxies {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
     /// Render the timeline to a video file with the project's encoding
     /// settings (see `settings`). Live: starts a background job in the app;
     /// add --wait to block until it ends (exit code 1 if it failed).
@@ -215,6 +297,91 @@ enum Cmd {
     /// Send raw Request JSON, e.g. '{"req":"edit","command":{"op":"delete_all_gaps"}}'.
     /// Use `-` to read one request per line from stdin.
     Raw { json: String },
+}
+
+/// `CHANNEL=X:Y,X:Y,…` → (channel index for `Curves::channel_mut`, curve).
+fn parse_curve(spec: &str) -> Result<(usize, timeline::Curve)> {
+    let (name, points) = spec.split_once('=').with_context(|| format!("--curve {spec}: expected CHANNEL=X:Y,X:Y,…"))?;
+    let channel = match name.trim() {
+        "master" | "rgb" => 0,
+        "red" | "r" => 1,
+        "green" | "g" => 2,
+        "blue" | "b" => 3,
+        other => bail!("--curve: unknown channel {other:?} (master, red, green, blue)"),
+    };
+    let mut out = Vec::new();
+    for p in points.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (x, y) = p.split_once(':').with_context(|| format!("--curve point {p:?}: expected X:Y"))?;
+        let x: f32 = x.trim().parse().with_context(|| format!("--curve point {p:?}"))?;
+        let y: f32 = y.trim().parse().with_context(|| format!("--curve point {p:?}"))?;
+        out.push(timeline::CurvePoint::new(x, y));
+    }
+    Ok((channel, timeline::Curve(out)))
+}
+
+/// Applies one `--range TARGET:KEY=V,…` to `cc`.
+fn apply_range(cc: &mut timeline::ColorCorrection, spec: &str) -> Result<()> {
+    use timeline::color as tc;
+    use timeline::{ColorPreset, ColorRange, ColorTarget};
+    let (target, keys) = spec.split_once(':').unwrap_or((spec, ""));
+    let target = target.trim().to_lowercase();
+    let preset = ColorPreset::ALL.into_iter().find(|p| p.name().to_lowercase() == target);
+    let custom_hue = if preset.is_some() {
+        None
+    } else if target.starts_with('#') {
+        let rgb = tc::parse_hex(&target).with_context(|| format!("--range {spec}: {target:?} is not a hex colour"))?;
+        Some(tc::hue_of(rgb).with_context(|| format!("--range {spec}: {target} is grey, it has no hue"))?)
+    } else {
+        let h: f32 = target
+            .parse()
+            .with_context(|| format!("--range {spec}: target must be a preset (reds … magentas), a hue in degrees or #rrggbb"))?;
+        if !(0.0..360.0).contains(&h) {
+            bail!("--range {spec}: hue must be within 0..360");
+        }
+        Some(h)
+    };
+    let index = match (preset, custom_hue) {
+        (Some(p), _) => cc.colors.iter().position(|r| r.target == ColorTarget::Preset(p)),
+        (None, Some(h)) => cc.colors.iter().position(|r| matches!(r.target, ColorTarget::Custom { hue, .. } if (hue - h).abs() < 0.5)),
+        _ => None,
+    };
+    if keys.trim() == "off" {
+        if let Some(i) = index {
+            cc.colors.remove(i);
+        }
+        return Ok(());
+    }
+    let i = match index {
+        Some(i) => i,
+        None => {
+            let target = match (preset, custom_hue) {
+                (Some(p), _) => ColorTarget::Preset(p),
+                (None, h) => ColorTarget::Custom { hue: h.unwrap_or(0.0), width: tc::DEFAULT_CUSTOM_WIDTH },
+            };
+            cc.colors.push(ColorRange::new(target));
+            cc.colors.len() - 1
+        }
+    };
+    let r = &mut cc.colors[i];
+    for kv in keys.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+        let (k, v) = kv.split_once('=').with_context(|| format!("--range {spec}: expected KEY=V, got {kv:?}"))?;
+        let v: f32 = v.trim().parse().with_context(|| format!("--range {spec}: {kv:?}"))?;
+        let (lo, hi, field) = match k.trim() {
+            "hue" | "h" => (-180.0, 180.0, &mut r.hue),
+            "sat" | "saturation" | "s" => (-1.0, 1.0, &mut r.saturation),
+            "light" | "lightness" | "l" => (-1.0, 1.0, &mut r.lightness),
+            "width" | "w" => match &mut r.target {
+                ColorTarget::Custom { width, .. } => (tc::WIDTH_RANGE.0, tc::WIDTH_RANGE.1, width),
+                ColorTarget::Preset(_) => bail!("--range {spec}: presets have a fixed width"),
+            },
+            other => bail!("--range {spec}: unknown key {other:?} (hue, sat, light, width)"),
+        };
+        if !(lo..=hi).contains(&v) {
+            bail!("--range {spec}: {k} must be within {lo}..{hi}");
+        }
+        *field = v;
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -354,7 +521,69 @@ fn build(cmd: Cmd, backend: &mut Backend) -> Result<Vec<Request>> {
         }
         Cmd::Split { clip, at } => edit(Command::SplitClip { clip: ClipId(clip), at: fr(at)? }),
         Cmd::Delete { clip } => edit(Command::DeleteClip { clip: ClipId(clip) }),
+        Cmd::Duplicate { clip, track, start } => {
+            edit(Command::DuplicateClip { clip: ClipId(clip), track: TrackId(track), start: fr(start)? })
+        }
+        Cmd::Paste { clips, track, start } => {
+            let start = fr(start)?;
+            let tl = backend.timeline()?;
+            let mut picked = Vec::new();
+            for id in clips {
+                let id = ClipId(id);
+                let (ti, _) = tl.locate(id).with_context(|| format!("clip {id}"))?;
+                picked.push((ti, tl.clip(id)?.clone()));
+            }
+            let clips = timeline::ClipTemplate::from_clips(picked.iter().map(|(t, c)| (*t, c)));
+            edit(Command::PasteClips { track: TrackId(track), start, clips })
+        }
         Cmd::SeparateAudio { clip } => edit(Command::SeparateAudio { clip: ClipId(clip) }),
+        Cmd::Color { id, media, reset, exposure, contrast, highlights, shadows, hue, saturation, lightness, curve, range } => {
+            use timeline::color::Param;
+            let tl = backend.timeline()?;
+            let current = if media {
+                tl.media(MediaId(id)).with_context(|| format!("media {id}"))?.color.clone()
+            } else {
+                tl.clip(ClipId(id)).with_context(|| format!("clip {id}"))?.color.clone()
+            };
+            let mut cc = if reset { Default::default() } else { current.unwrap_or_default() };
+            let values = [
+                (Param::Exposure, exposure),
+                (Param::Contrast, contrast),
+                (Param::Highlights, highlights),
+                (Param::Shadows, shadows),
+                (Param::Hue, hue),
+                (Param::Saturation, saturation),
+                (Param::Lightness, lightness),
+            ];
+            for (p, v) in values {
+                if let Some(v) = v {
+                    let (lo, hi) = p.range();
+                    if !(lo..=hi).contains(&v) {
+                        bail!("--{} must be within {lo}..{hi}", p.name().to_lowercase());
+                    }
+                    cc.set(p, v);
+                }
+            }
+            for spec in curve {
+                let (channel, points) = parse_curve(&spec)?;
+                *cc.curves.channel_mut(channel) = points;
+            }
+            for spec in range {
+                apply_range(&mut cc, &spec)?;
+            }
+            cc.tidy();
+            let color = Some(cc);
+            if media {
+                edit(Command::SetMediaColor { media: MediaId(id), color })
+            } else {
+                edit(Command::SetClipColor { clip: ClipId(id), color })
+            }
+        }
+        Cmd::Adjust { start, duration, track, index } => {
+            let start = fr(start)?;
+            let duration = duration.map(&mut fr).transpose()?;
+            edit(Command::AddAdjustmentLayer { track: track.map(TrackId), index, start, duration, color: None })
+        }
         Cmd::DeleteGap { track, frame } => edit(Command::DeleteGap { track: TrackId(track), frame: fr(frame)? }),
         Cmd::DeleteGaps { track: Some(t) } => edit(Command::DeleteAllGapsInTrack { track: TrackId(t) }),
         Cmd::DeleteGaps { track: None } => edit(Command::DeleteAllGaps),
@@ -416,6 +645,7 @@ fn build(cmd: Cmd, backend: &mut Backend) -> Result<Vec<Request>> {
             }
             Request::Zoom { pixels_per_second }
         }
+        Cmd::UseProxies { state } => edit(Command::SetUseProxies { enabled: state == "on" }),
         Cmd::Proxies { cancel: true, .. } => Request::CancelProxies,
         Cmd::Proxies { scale, height, media, force, .. } => {
             let size = match (scale, height) {

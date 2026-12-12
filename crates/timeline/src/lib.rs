@@ -6,10 +6,12 @@
 //!
 //! * [`time`] — [`FrameRate`] and integer [`Frame`] positions.
 //! * [`model`] — tracks, clips, media, gaps.
+//! * [`color`] — colour correction parameters and their maths.
 //! * [`timeline`] — the [`Timeline`] document and its operations.
 //! * [`command`] — serializable [`Command`]s, [`Editor`] with undo/redo.
 //! * [`protocol`] — JSON control protocol ([`Request`]/[`Response`]).
 
+pub mod color;
 pub mod command;
 pub mod model;
 pub mod protocol;
@@ -17,6 +19,7 @@ pub mod settings;
 pub mod time;
 pub mod timeline;
 
+pub use color::{ColorCorrection, ColorPreset, ColorRange, ColorTarget, Curve, CurvePoint, Curves};
 pub use command::{Command, Editor, Outcome};
 pub use model::*;
 pub use protocol::{Request, Response, SessionState};

@@ -14,6 +14,8 @@ pub enum MenuAction {
     SeparateAudio(ClipId),
     SplitAtPlayhead(ClipId),
     DeleteClip(ClipId),
+    ColorClip(ClipId),
+    AddAdjustmentLayer,
     DeleteGap(timeline::Gap),
     DeleteAllGaps,
     DeleteAllGapsInTrack(TrackId),
@@ -80,6 +82,11 @@ impl AppState {
                     self.selected_clips.retain(|c| *c != clip);
                 }
             }
+            MenuAction::ColorClip(clip) => {
+                self.selected_clips = vec![clip];
+                self.open_color_panel(cx);
+            }
+            MenuAction::AddAdjustmentLayer => self.add_adjustment_layer(cx),
             MenuAction::DeleteGap(gap) => self.close_gap(gap, cx),
             MenuAction::DeleteAllGaps => {
                 if let Ok(timeline::Outcome::Count { count }) =

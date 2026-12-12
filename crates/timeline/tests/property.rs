@@ -55,7 +55,7 @@ fn random_command(rng: &mut Rng, tl: &Timeline, media: &[MediaId], depth: u32) -
             .unwrap(),
         Err(_) => rng.range(0, 900),
     };
-    match rng.below(if depth > 0 { 17 } else { 18 }) {
+    match rng.below(if depth > 0 { 19 } else { 20 }) {
         0 | 1 => Command::AddClip {
             track,
             media: m,
@@ -85,6 +85,21 @@ fn random_command(rng: &mut Rng, tl: &Timeline, media: &[MediaId], depth: u32) -
         }
         15 => Command::MoveTrack { track, index: rng.below(8) as usize },
         16 => Command::SetTrackMuted { track, muted: rng.chance(50) },
+        17 => {
+            let start = if rng.chance(50) { frame(rng) } else { near(rng, tl) };
+            Command::DuplicateClip { clip, track, start }
+        }
+        18 => {
+            // Copy up to three random clips, paste them somewhere
+            // (overwriting). Same clip twice yields overlapping templates.
+            let all = clip_ids(tl);
+            let picked: Vec<(usize, &Clip)> = (0..1 + rng.below(3))
+                .filter_map(|_| rng.pick(&all))
+                .filter_map(|id| Some((tl.locate(id).ok()?.0, tl.clip(id).ok()?)))
+                .collect();
+            let start = if rng.chance(50) { frame(rng) } else { near(rng, tl) };
+            Command::PasteClips { track, start, clips: ClipTemplate::from_clips(picked) }
+        }
         _ => {
             // A batch built against the current state (later commands may
             // refer to stale ids, which is fine: it must stay atomic).

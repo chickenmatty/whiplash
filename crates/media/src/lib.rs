@@ -24,6 +24,7 @@ use timeline::{Frame, FrameRate, MediaInfo};
 
 mod audio;
 mod cache;
+pub mod color;
 mod export;
 mod ffmpeg;
 mod frames;

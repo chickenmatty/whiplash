@@ -3,11 +3,15 @@
 //! project aspect ratio. A checkerboard (or black) background makes alpha
 //! visible.
 
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use gpui::prelude::FluentBuilder;
 use gpui::*;
-use timeline::ClipKind;
+use media::VideoFrame;
+use timeline::{ClipKind, ColorCorrection};
 
 use crate::images::KEEP_PREVIEW;
 use crate::state::AppState;
@@ -37,6 +41,45 @@ pub fn contain(outer: Bounds<Pixels>, w: f32, h: f32) -> Bounds<Pixels> {
     )
 }
 
+/// Colour-corrected copies of decoded frames, so a paused preview (or a
+/// redraw) doesn't grade the same frame again. Keyed by the source frame's
+/// `Arc` pointer (checked through a `Weak`) and the corrections' key; an
+/// entry not used for a few renders is dropped.
+#[derive(Default)]
+pub struct GradeCache {
+    map: HashMap<(usize, u64), (Weak<VideoFrame>, Arc<VideoFrame>, u64)>,
+    generation: u64,
+}
+
+const KEEP_GRADED: u64 = 3;
+
+impl GradeCache {
+    fn begin_frame(&mut self) {
+        self.generation += 1;
+        let g = self.generation;
+        self.map.retain(|_, (weak, _, used)| weak.strong_count() > 0 && g - *used <= KEEP_GRADED);
+    }
+
+    /// `frame` with `chain` applied (the frame itself if `chain` is empty).
+    pub fn get(&mut self, frame: &Arc<VideoFrame>, chain: &[ColorCorrection]) -> Arc<VideoFrame> {
+        if chain.is_empty() {
+            return frame.clone();
+        }
+        let refs: Vec<&ColorCorrection> = chain.iter().collect();
+        let key = (Arc::as_ptr(frame) as usize, timeline::color::chain_key(&refs));
+        let g = self.generation;
+        if let Some((weak, graded, used)) = self.map.get_mut(&key) {
+            if weak.upgrade().is_some_and(|f| Arc::ptr_eq(&f, frame)) {
+                *used = g;
+                return graded.clone();
+            }
+        }
+        let graded = Arc::new(media::color::grade_frame(frame, &refs));
+        self.map.insert(key, (Arc::downgrade(frame), graded.clone(), g));
+        graded
+    }
+}
+
 /// While playing, clips starting this soon get their first frame decoded
 /// ahead of time, so a cut doesn't wait for a decoder to start.
 const PREFETCH_S: f64 = 1.5;
@@ -46,22 +89,26 @@ const HOLD: Duration = Duration::from_secs(1);
 
 impl AppState {
     fn preview_layers(&mut self) -> Vec<Layer> {
-        let tl = self.editor.timeline();
+        self.grade_cache.begin_frame();
+        // The document, with the colour panel's uncommitted drag applied.
+        let tl: Cow<timeline::Timeline> = crate::color_panel::display_timeline(&self.editor, &self.color.live);
+        let tl = tl.as_ref();
         let fr = tl.frame_rate;
         let playhead = self.playhead;
         let playing = self.playing;
         let horizon = playhead + fr.seconds_to_frame_round(PREFETCH_S).max(1);
-        // (track, path, kind, source frame), bottom track first.
+        // (track, path, kind, source frame, corrections), bottom track first.
         let mut wanted = Vec::new();
         // (path, source frame) of upcoming clips.
         let mut upcoming = Vec::new();
-        for track in tl.tracks.iter().rev().filter(|t| !t.hidden) {
+        for (ti, track) in tl.tracks.iter().enumerate().rev().filter(|(_, t)| !t.hidden) {
             let mut pictures = track.clips.iter().filter(|c| c.has_picture());
             if let Some(clip) = pictures.find(|c| c.end() > playhead) {
                 if let Ok(m) = tl.media(clip.media) {
                     let path = self.proxies.picture_path(m);
                     if clip.contains(playhead) {
-                        wanted.push((track.id, path, clip.kind, clip.source_frame_at(playhead)));
+                        let grades: Vec<ColorCorrection> = tl.grades_at(ti, clip, playhead).into_iter().cloned().collect();
+                        wanted.push((track.id, path, clip.kind, clip.source_frame_at(playhead), grades));
                         if let Some(next) = pictures.next() {
                             if next.start <= horizon {
                                 if let Ok(m) = tl.media(next.media) {
@@ -77,6 +124,7 @@ impl AppState {
         }
         if wanted.is_empty() && upcoming.is_empty() {
             self.preview_hold.clear();
+            self.pick_layers.clear();
             return Vec::new();
         }
         let Some(server) = self.media.frame_server(fr) else {
@@ -85,7 +133,7 @@ impl AppState {
         let mut frames = Vec::new();
         let now = Instant::now();
         let mut hold = std::mem::take(&mut self.preview_hold);
-        for (track, path, kind, src) in wanted {
+        for (track, path, kind, src, grades) in wanted {
             let frame = match kind {
                 ClipKind::Image => server.image(&path),
                 _ => server.video_frame(&path, src),
@@ -93,25 +141,30 @@ impl AppState {
             match frame {
                 Some(f) => {
                     self.preview_hold.insert(track, (f.clone(), now));
-                    frames.push(f);
+                    frames.push((f, grades));
                 }
                 None => {
                     if let Some((f, at)) = hold.remove(&track) {
                         if playing && now.duration_since(at) < HOLD {
                             self.preview_hold.insert(track, (f.clone(), at));
-                            frames.push(f);
+                            frames.push((f, grades));
                         }
                     }
                 }
             }
         }
         hold.clear();
+        // Kept for the eyedropper: frames as decoded, with their corrections.
+        self.pick_layers = frames.clone();
         if playing {
             for (path, src) in upcoming {
                 server.prefetch(&path, src);
             }
         }
         frames
+            .into_iter()
+            .map(|(f, grades)| self.grade_cache.get(&f, &grades))
+            .collect::<Vec<_>>()
             .into_iter()
             .map(|f| Layer {
                 image: self.images.get(&f, KEEP_PREVIEW),
@@ -124,7 +177,7 @@ impl AppState {
     pub fn render_preview(
         &mut self,
         _window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let layers = self.preview_layers();
         let (pw, ph) = (
@@ -132,15 +185,27 @@ impl AppState {
             self.timeline().height.max(1) as f32,
         );
         let checker = self.checkerboard;
+        let picking = self.color.picking;
+        let entity = cx.entity();
         div()
+            .id("preview")
             .flex_1()
             .min_h(px(120.))
             .w_full()
             .bg(c(theme::BG))
             .p_2()
+            .when(picking, |d| {
+                d.cursor(CursorStyle::Crosshair).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.pick_color(ev.position, cx);
+                    }),
+                )
+            })
             .child(
                 canvas(
-                    |_, _, _| {},
+                    move |bounds, _, cx| entity.update(cx, |s, _| s.preview_bounds = bounds),
                     move |bounds, _, window, _| {
                         let frame = contain(bounds, pw, ph);
                         window.paint_quad(fill(frame, c(0x000000)));

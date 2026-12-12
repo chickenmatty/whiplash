@@ -5,7 +5,7 @@ cargo test --workspace          # everything
 cargo test -p timeline          # core model (fast, no media needed)
 cargo test -p media             # needs ffmpeg/ffprobe and samples/
 cargo test -p vectl             # CLI end-to-end (offline + fake socket server)
-cargo test -p whiplash          # ruler unit tests
+cargo test -p whiplash          # ruler and recent-projects unit tests
 ```
 
 ## Suites
@@ -16,6 +16,7 @@ cargo test -p whiplash          # ruler unit tests
 | `crates/timeline/tests/time.rs` | NTSC round trips, rounding at boundaries, media length at many rates |
 | `…/tests/clips.rs` | add, move, trim, split, delete, snap points, `clips_at`, tracks |
 | `…/tests/separate_audio.rs` | timing, placement (track below or a new track), independence afterwards |
+| `…/tests/paste.rs` | duplicate (overlap with the original), `clear_range` remove/trim/split, paste overwrite, multi-track arrangement and added tracks, kind checks, failures unchanged, one undo step each |
 | `…/tests/gaps.rs` | detection (including the leading gap), per-track ripple, pack track, pack all |
 | `…/tests/editor.rs` | undo/redo, failed commands don't touch history, atomic batches, revision |
 | `…/tests/json.rs` | exact JSON shapes of Command/Request/Response; project round trip; invalid docs rejected |
@@ -55,6 +56,7 @@ drive it:
 
 ```sh
 export WHIPLASH_SOCKET=/tmp/ve-test.sock            # don't collide with a user's running app
+export WHIPLASH_RECENT=/tmp/ve-test-recent.json      # keep test projects out of Recent Projects
 ./target/debug/whiplash samples/av_30fps.mp4 samples/transparent_circle.png &
 APP_PID=$!
 target/debug/vectl state --summary                   # imports are async: wait until clips appear

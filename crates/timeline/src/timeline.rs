@@ -11,8 +11,28 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::color::ColorCorrection;
 use crate::model::*;
 use crate::time::{Frame, FrameRate};
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+/// Validates a correction and turns an identity one into `None`.
+fn check_color(color: Option<ColorCorrection>) -> EditResult<Option<ColorCorrection>> {
+    match color {
+        Some(c) => {
+            c.validate().map_err(EditError::Invalid)?;
+            Ok((!c.is_identity()).then_some(c))
+        }
+        None => Ok(None),
+    }
+}
 
 /// Default length given to an image when it is dropped on the timeline.
 pub const DEFAULT_IMAGE_SECONDS: f64 = 5.0;
@@ -57,6 +77,11 @@ pub struct Timeline {
     /// Export encoding (defaults to H.264 / AAC in MP4).
     #[serde(default)]
     pub encoding: crate::settings::Encoding,
+    /// Whether preview and thumbnails decode proxies where they exist.
+    /// Turning it off keeps the proxies attached and on disk. Exports never
+    /// use proxies either way.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub use_proxies: bool,
     pub media: Vec<Media>,
     /// Index 0 is the top track (top-most compositing layer).
     pub tracks: Vec<Track>,
@@ -75,7 +100,7 @@ impl Default for Timeline {
 
 impl Timeline {
     pub fn new(frame_rate: FrameRate, width: u32, height: u32) -> Self {
-        Self { frame_rate, width, height, encoding: Default::default(), media: Vec::new(), tracks: Vec::new(), next_id: 1 }
+        Self { frame_rate, width, height, encoding: Default::default(), use_proxies: true, media: Vec::new(), tracks: Vec::new(), next_id: 1 }
     }
 
     /// Makes sure the id counter is past every media/track/clip id in the
@@ -158,7 +183,7 @@ impl Timeline {
     pub fn media_frames(&self, media: MediaId) -> EditResult<Option<Frame>> {
         let m = self.media(media)?;
         Ok(match m.info.kind {
-            MediaKind::Image => None,
+            MediaKind::Image | MediaKind::Adjustment => None,
             _ => Some(self.frame_rate.whole_frames_in(m.info.duration_seconds.unwrap_or(0.0))),
         })
     }
@@ -207,7 +232,7 @@ impl Timeline {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| format!("media {id}"));
-        self.media.push(Media { id, name, info, proxy: None });
+        self.media.push(Media { id, name, info, proxy: None, color: None });
         id
     }
 
@@ -239,6 +264,12 @@ impl Timeline {
     pub fn set_track_muted(&mut self, id: TrackId, muted: bool) -> EditResult<()> {
         self.track_mut(id)?.muted = muted;
         Ok(())
+    }
+
+    /// Turns proxy playback on or off for the whole project, without
+    /// touching the attached proxies.
+    pub fn set_use_proxies(&mut self, enabled: bool) {
+        self.use_proxies = enabled;
     }
 
     /// Attaches (or with `None` detaches) a proxy to a video media item.
@@ -297,8 +328,9 @@ impl Timeline {
             MediaKind::Video => (ClipKind::Video, m.info.has_audio),
             MediaKind::Audio => (ClipKind::Audio, false),
             MediaKind::Image => (ClipKind::Image, false),
+            MediaKind::Adjustment => (ClipKind::Adjustment, false),
         };
-        let source_in = if kind == ClipKind::Image { 0 } else { source_in.max(0) };
+        let source_in = if kind.is_timeless() { 0 } else { source_in.max(0) };
         let duration = match (duration, available) {
             (Some(d), Some(avail)) => {
                 if source_in + d > avail {
@@ -317,7 +349,7 @@ impl Timeline {
             return Err(EditError::Overlap(o));
         }
         let id = ClipId(self.alloc_id());
-        let clip = Clip { id, media, kind, name: m.name.clone(), start, duration, source_in, linked_audio };
+        let clip = Clip { id, media, kind, name: m.name.clone(), start, duration, source_in, linked_audio, color: None };
         Self::insert_sorted(&mut self.tracks[ti], clip);
         Ok(id)
     }
@@ -364,7 +396,7 @@ impl Timeline {
             return Err(EditError::EmptyClip);
         }
         let delta = new_start - c.start;
-        let new_in = if c.kind == ClipKind::Image { 0 } else { c.source_in + delta };
+        let new_in = if c.kind.is_timeless() { 0 } else { c.source_in + delta };
         if new_in < 0 {
             return Err(EditError::OutOfSource { available: c.source_in });
         }
@@ -419,7 +451,7 @@ impl Timeline {
         right.id = new_id;
         right.start = at;
         right.duration = c.duration - left_len;
-        if c.kind != ClipKind::Image {
+        if !c.kind.is_timeless() {
             right.source_in = c.source_in + left_len;
         }
         self.tracks[ti].clips[ci].duration = left_len;
@@ -459,10 +491,291 @@ impl Timeline {
             duration: c.duration,
             source_in: c.source_in,
             linked_audio: false,
+            color: None,
         };
         self.tracks[ti].clips[ci].linked_audio = false;
         Self::insert_sorted(&mut self.tracks[audio_track], audio);
         Ok(id)
+    }
+
+    /// Places a copy of `clip` (same media, kind and source window) at
+    /// `start` on `track`. Fails on overlap. Returns the new clip's id.
+    pub fn duplicate_clip(&mut self, clip: ClipId, track: TrackId, start: Frame) -> EditResult<ClipId> {
+        let mut c = self.clip(clip)?.clone();
+        let ti = self.track_index(track)?;
+        if start < 0 {
+            return Err(EditError::NegativeStart);
+        }
+        if let Some(o) = self.find_overlap(ti, start, start + c.duration, None) {
+            return Err(EditError::Overlap(o));
+        }
+        c.id = ClipId(self.alloc_id());
+        c.start = start;
+        let id = c.id;
+        Self::insert_sorted(&mut self.tracks[ti], c);
+        Ok(id)
+    }
+
+    /// Empties `[start, end)` on `track`: clips inside it are removed, clips
+    /// crossing an edge are trimmed back to it, and a clip spanning the whole
+    /// range is split around it. Returns the number of clips touched.
+    pub fn clear_range(&mut self, track: TrackId, start: Frame, end: Frame) -> EditResult<usize> {
+        let ti = self.track_index(track)?;
+        if start >= end {
+            return Ok(0);
+        }
+        let old = std::mem::take(&mut self.tracks[ti].clips);
+        let mut out = Vec::with_capacity(old.len() + 1);
+        let mut touched = 0;
+        for c in old {
+            if c.end() <= start || c.start >= end {
+                out.push(c);
+                continue;
+            }
+            touched += 1;
+            if c.start < start {
+                let mut left = c.clone();
+                left.duration = start - c.start;
+                out.push(left);
+            }
+            if c.end() > end {
+                let mut right = c.clone();
+                if c.start < start {
+                    right.id = ClipId(self.alloc_id());
+                }
+                let cut = end - c.start;
+                right.start = end;
+                right.duration = c.duration - cut;
+                if !c.kind.is_timeless() {
+                    right.source_in = c.source_in + cut;
+                }
+                out.push(right);
+            }
+        }
+        self.tracks[ti].clips = out;
+        Ok(touched)
+    }
+
+    /// Checks that a clipboard clip can be recreated from its media.
+    fn check_template(&self, t: &ClipTemplate) -> EditResult<()> {
+        let m = self.media(t.media)?;
+        let ok = match t.kind {
+            ClipKind::Video => m.info.kind == MediaKind::Video && (!t.linked_audio || m.info.has_audio),
+            ClipKind::Audio => m.info.kind != MediaKind::Image && m.info.has_audio && !t.linked_audio,
+            ClipKind::Image => m.info.kind == MediaKind::Image && !t.linked_audio && t.source_in == 0,
+            ClipKind::Adjustment => m.info.kind == MediaKind::Adjustment && !t.linked_audio && t.source_in == 0,
+        };
+        if let Some(cc) = &t.color {
+            cc.validate().map_err(EditError::Invalid)?;
+        }
+        if !ok {
+            return Err(EditError::Invalid(format!("media {} cannot back a {:?} clip", t.media, t.kind)));
+        }
+        if t.offset < 0 {
+            return Err(EditError::NegativeStart);
+        }
+        if t.duration < 1 {
+            return Err(EditError::EmptyClip);
+        }
+        if let Some(avail) = self.media_frames(t.media)?
+            && (t.source_in < 0 || t.source_in + t.duration > avail)
+        {
+            return Err(EditError::OutOfSource { available: (avail - t.source_in.max(0)).max(0) });
+        }
+        Ok(())
+    }
+
+    /// Pastes clipboard clips with their first frame at `start`. Each lands
+    /// on the track `track_offset` below `track` (missing tracks are added
+    /// at the bottom) and overwrites whatever it covers (see
+    /// [`clear_range`](Self::clear_range)). All or nothing. Returns the new
+    /// clip ids in template order.
+    pub fn paste_clips(&mut self, track: TrackId, start: Frame, clips: &[ClipTemplate]) -> EditResult<Vec<ClipId>> {
+        let base = self.track_index(track)?;
+        if clips.is_empty() {
+            return Err(EditError::Invalid("nothing to paste".into()));
+        }
+        if start < 0 {
+            return Err(EditError::NegativeStart);
+        }
+        for t in clips {
+            self.check_template(t)?;
+        }
+        for (i, a) in clips.iter().enumerate() {
+            for b in &clips[i + 1..] {
+                if a.track_offset == b.track_offset && a.offset < b.offset + b.duration && b.offset < a.offset + a.duration {
+                    return Err(EditError::Invalid("pasted clips overlap each other".into()));
+                }
+            }
+        }
+        let mut scratch = self.clone();
+        let needed = base + clips.iter().map(|t| t.track_offset).max().unwrap_or(0) + 1;
+        while scratch.tracks.len() < needed {
+            scratch.add_track(None, None);
+        }
+        let mut ids = Vec::with_capacity(clips.len());
+        for t in clips {
+            let ti = base + t.track_offset;
+            let s = start + t.offset;
+            let track_id = scratch.tracks[ti].id;
+            scratch.clear_range(track_id, s, s + t.duration)?;
+            let id = ClipId(scratch.alloc_id());
+            let clip = Clip {
+                id,
+                media: t.media,
+                kind: t.kind,
+                name: t.name.clone(),
+                start: s,
+                duration: t.duration,
+                source_in: t.source_in,
+                linked_audio: t.linked_audio,
+                color: t.color.clone(),
+            };
+            Self::insert_sorted(&mut scratch.tracks[ti], clip);
+            ids.push(id);
+        }
+        scratch.validate()?;
+        *self = scratch;
+        Ok(ids)
+    }
+
+    // ------------------------------------------------------------------
+    // Colour
+    // ------------------------------------------------------------------
+
+    /// Sets (or with `None` / an identity correction removes) a clip's
+    /// colour correction. Only pictures and adjustment layers have one.
+    pub fn set_clip_color(&mut self, clip: ClipId, color: Option<ColorCorrection>) -> EditResult<()> {
+        let (ti, ci) = self.locate(clip)?;
+        let color = check_color(color)?;
+        let c = &self.tracks[ti].clips[ci];
+        if color.is_some() && !c.can_grade() {
+            return Err(EditError::Invalid(format!("clip {clip} has no picture to colour correct")));
+        }
+        self.tracks[ti].clips[ci].color = color;
+        Ok(())
+    }
+
+    /// Sets (or removes) the colour correction of a video or image source,
+    /// which applies to every clip of it.
+    pub fn set_media_color(&mut self, media: MediaId, color: Option<ColorCorrection>) -> EditResult<()> {
+        let color = check_color(color)?;
+        let m = self.media.iter_mut().find(|m| m.id == media).ok_or(EditError::MediaNotFound(media))?;
+        if color.is_some() && !matches!(m.info.kind, MediaKind::Video | MediaKind::Image) {
+            return Err(EditError::Invalid(format!("media {media} has no picture to colour correct")));
+        }
+        m.color = color;
+        Ok(())
+    }
+
+    /// The project's adjustment-layer media item, if one exists.
+    pub fn adjustment_media(&self) -> Option<MediaId> {
+        self.media.iter().find(|m| m.info.kind == MediaKind::Adjustment).map(|m| m.id)
+    }
+
+    /// Adds an adjustment layer at `start` (default length
+    /// [`DEFAULT_IMAGE_SECONDS`]). It goes on `track` if given (failing on
+    /// overlap), otherwise on a new track inserted at `index` (default 0,
+    /// the top). Creates the adjustment media item on first use.
+    pub fn add_adjustment_layer(
+        &mut self,
+        track: Option<TrackId>,
+        index: Option<usize>,
+        start: Frame,
+        duration: Option<Frame>,
+        color: Option<ColorCorrection>,
+    ) -> EditResult<ClipId> {
+        let color = check_color(color)?;
+        let mut scratch = self.clone();
+        let media = match scratch.adjustment_media() {
+            Some(m) => m,
+            None => {
+                let id = MediaId(scratch.alloc_id());
+                scratch.media.push(Media {
+                    id,
+                    name: "Adjustment Layer".into(),
+                    info: MediaInfo {
+                        path: Default::default(),
+                        kind: MediaKind::Adjustment,
+                        duration_seconds: None,
+                        has_video: false,
+                        has_audio: false,
+                        width: 0,
+                        height: 0,
+                        source_fps: None,
+                        has_alpha: false,
+                    },
+                    proxy: None,
+                    color: None,
+                });
+                id
+            }
+        };
+        let track = match track {
+            Some(t) => {
+                scratch.track_index(t)?;
+                t
+            }
+            None => {
+                let n = scratch.tracks.iter().filter(|t| t.name.starts_with("Adjustment")).count() + 1;
+                scratch.add_track(Some(format!("Adjustment {n}")), Some(index.unwrap_or(0)))
+            }
+        };
+        let clip = scratch.add_clip(track, media, start, duration)?;
+        let (ti, ci) = scratch.locate(clip)?;
+        scratch.tracks[ti].clips[ci].color = color;
+        *self = scratch;
+        Ok(clip)
+    }
+
+    /// The corrections that apply to the picture of `clip` (on the track at
+    /// `track_index`) at timeline `frame`, innermost first: the media's,
+    /// the clip's own, then every adjustment layer covering `frame` on a
+    /// visible track above, nearest first. Identity corrections are left
+    /// out, so an empty list means "untouched".
+    pub fn grades_at<'a>(&'a self, track_index: usize, clip: &'a Clip, frame: Frame) -> Vec<&'a ColorCorrection> {
+        let mut out = Vec::new();
+        if !clip.has_picture() {
+            return out;
+        }
+        if let Some(cc) = self.media(clip.media).ok().and_then(|m| m.color.as_ref()).filter(|c| !c.is_identity()) {
+            out.push(cc);
+        }
+        out.extend(clip.grade());
+        for t in self.tracks[..track_index.min(self.tracks.len())].iter().rev().filter(|t| !t.hidden) {
+            if let Some(cc) = t
+                .clips
+                .iter()
+                .find(|c| c.kind == ClipKind::Adjustment && c.contains(frame))
+                .and_then(|c| c.grade())
+            {
+                out.push(cc);
+            }
+        }
+        out
+    }
+
+    /// [`grades_at`](Self::grades_at) over `[lo, hi)`: consecutive runs of
+    /// frames with the same corrections, as `(start, end, corrections)`.
+    /// The runs tile `[lo, hi)`.
+    pub fn grade_runs<'a>(&'a self, track_index: usize, clip: &'a Clip, lo: Frame, hi: Frame) -> Vec<(Frame, Frame, Vec<&'a ColorCorrection>)> {
+        let mut cuts: Vec<Frame> = vec![lo, hi];
+        for t in self.tracks[..track_index.min(self.tracks.len())].iter().filter(|t| !t.hidden) {
+            for c in t.clips.iter().filter(|c| c.kind == ClipKind::Adjustment) {
+                cuts.extend([c.start, c.end()].into_iter().filter(|f| *f > lo && *f < hi));
+            }
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut out: Vec<(Frame, Frame, Vec<&'a ColorCorrection>)> = Vec::new();
+        for w in cuts.windows(2) {
+            let grades = self.grades_at(track_index, clip, w[0]);
+            match out.last_mut() {
+                Some(last) if last.2 == grades => last.1 = w[1],
+                _ => out.push((w[0], w[1], grades)),
+            }
+        }
+        out
     }
 
     // ------------------------------------------------------------------
@@ -541,6 +854,11 @@ impl Timeline {
         unique("media", self.media.iter().map(|m| m.id.0))?;
         unique("track", self.tracks.iter().map(|t| t.id.0))?;
         unique("clip", self.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id.0)))?;
+        for m in &self.media {
+            if let Some(cc) = &m.color {
+                cc.validate().map_err(|e| EditError::Invalid(format!("media {}: {e}", m.id)))?;
+            }
+        }
         for t in &self.tracks {
             for w in t.clips.windows(2) {
                 if w[1].start < w[0].end() {
@@ -553,6 +871,12 @@ impl Timeline {
                 }
                 if c.duration < 1 {
                     return Err(EditError::EmptyClip);
+                }
+                if let Some(cc) = &c.color {
+                    cc.validate().map_err(|e| EditError::Invalid(format!("clip {}: {e}", c.id)))?;
+                }
+                if (c.kind == ClipKind::Adjustment) != (self.media(c.media)?.info.kind == MediaKind::Adjustment) {
+                    return Err(EditError::Invalid(format!("clip {} and its media disagree about being an adjustment layer", c.id)));
                 }
                 if let Some(avail) = self.media_frames(c.media)?
                     && (c.source_in < 0 || c.source_in + c.duration > avail)

@@ -155,6 +155,15 @@ frame hashes).
     export agree.
   * **Full range or BT.601/470BG** YUV (camcorder `yuvj420p`, untagged SD of
     576 lines or fewer) is converted with `zscale` to BT.709 limited range.
+* **Colour correction.** A clip whose `Timeline::grade_runs` has any
+  correction is converted to RGB (`scale=in_color_matrix=bt709:in_range=tv`,
+  `gbrp`, or `gbrap` with alpha), graded by one `lut3d` per run of frames
+  with the same corrections (`enable=between(t,…)` when the run doesn't
+  cover the whole piece, so an adjustment layer's edges are frame exact),
+  and converted back to BT.709 limited range. The LUTs are 33³ `.cube`
+  files sampled from `timeline::color::eval_chain` and written to the temp
+  folder before rendering (`color::write_lut`), named by the chain's key.
+  Ungraded clips are not converted at all.
 * **Sound.** Every clip with audio on a track that is not muted
   (`linked_audio` video clips and audio clips; an image has none): 48 kHz
   stereo float, `apad` + `atrim=end_sample` to its exact length, `adelay=NS`
@@ -175,6 +184,17 @@ frame hashes).
 * **Cost.** Time is dominated by decoding and by the encoder: about 1.2x real
   time for 232 clips of 4K H.264 on an 8-core Apple Silicon Mac. Temp disk use
   is the audio, 8 bytes per sample frame (about 23 MB per minute).
+
+## Colour correction (`color.rs`)
+
+`color::grade_frame(frame, chain)` applies corrections to a BGRA preview
+frame (alpha untouched): the tone stage comes from 256-entry tables
+(`timeline::color::Grade`), then the hue/saturation matrix, colour ranges and lightness,
+quantised to 8 bit between corrections. A single tone-only correction is a
+plain per-channel lookup. Colour ranges are per pixel HSL maths, so they live in the 33³ LUT in the export like everything else (a narrow custom range is smoothed by the LUT spacing of about 8 levels). Frames over 64 K pixels are split across up to 8
+threads (a 720p frame takes about a millisecond in release builds). The
+export samples the same functions into a 3D LUT, and a test checks that an
+exported pixel matches `grade_frame` within the 4:2:0 / limited-range error.
 
 ## Audio (`AudioEngine`)
 

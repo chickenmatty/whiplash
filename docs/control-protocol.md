@@ -59,17 +59,52 @@ All frame values are integers at the project frame rate (see
 {"op":"set_duration","clip":5,"duration":45}
 {"op":"split_clip","clip":5,"at":120}
 {"op":"separate_audio","clip":3}
+{"op":"duplicate_clip","clip":5,"track":2,"start":300}
+{"op":"paste_clips","track":2,"start":300,"clips":[
+  {"media":1,"kind":"video","name":"a.mp4","offset":0,"track_offset":0,"duration":90,"source_in":30,"linked_audio":true}]}
 {"op":"delete_gap","track":2,"frame":185}
 {"op":"delete_all_gaps_in_track","track":2}
 {"op":"delete_all_gaps"}
 {"op":"set_media_proxy","media":1,"proxy":{"path":"/m/Proxies/a_960x540.mov","width":960,"height":540}}
+{"op":"set_use_proxies","enabled":false}
+{"op":"set_clip_color","clip":5,"color":{"exposure":0.5,"contrast":0.2,"saturation":-0.3,
+ "curves":{"master":[{"x":0,"y":0.05},{"x":0.5,"y":0.55},{"x":1,"y":1}]}}}
+{"op":"set_clip_color","clip":5,"color":null}
+{"op":"set_media_color","media":1,"color":{"hue":-10,"lightness":0.05}}
+{"op":"add_adjustment_layer","start":90,"duration":60,"index":0,"color":{"saturation":-1}}
 {"op":"set_project_settings","width":1280,"height":720,"frame_rate":{"num":25,"den":1},
  "encoding":{"video_codec":"h264","quality":"high","audio_bitrate_kbps":192}}
 {"op":"batch","commands":[{…},{…}]}
 ```
 
-In `add_clip`, `source_in` and `duration` are optional. In
+In `add_clip`, `source_in` and `duration` are optional. In `paste_clips`,
+each clip's `offset`, `track_offset`, `source_in` and `linked_audio` default
+to 0/false; pasting overwrites what the clips cover (see
+[timeline-model.md](timeline-model.md)) and returns `clips`. In
 `set_project_settings`, every field is optional.
+
+Colour corrections (`color`) have the optional fields `exposure` (stops,
+-4..4), `contrast`, `highlights`, `shadows`, `saturation`, `lightness`
+(each -1..1), `hue` (degrees, -180..180) and `curves` (`master`, `red`,
+`green`, `blue`: 2–16 points `{x, y}` in 0..1 with increasing `x`) and
+`colors`, up to 16 colour ranges `{target, hue?, saturation?, lightness?}`.
+A range's `target` is a preset name (`"reds"`, `"yellows"`, `"greens"`,
+`"cyans"`, `"blues"`, `"magentas"`, each at most once) or a custom range
+`{"hue": 0..360, "width": 10..180}`; its `hue` is -180..180, `saturation`
+and `lightness` -1..1:
+
+```json
+{"op":"set_clip_color","clip":5,"color":{"colors":[
+  {"target":"blues","saturation":-0.5},
+  {"target":{"hue":25,"width":40},"hue":10,"lightness":0.1}]}}
+```
+
+A missing field means "no change"; `null` or `{}` removes the correction. A
+clip's `color` works on video, image and adjustment-layer clips;
+`set_media_color` grades every clip of a video or image source (before each
+clip's own). `add_adjustment_layer` returns `clip`: on `track` if given,
+otherwise on a new track at `index` (default 0, the top); `duration` defaults
+to 5 s. See [timeline-model.md](timeline-model.md#colour-correction).
 
 ## Responses
 
@@ -89,6 +124,7 @@ In `add_clip`, `source_in` and `duration` are optional. In
 | `track` | `track` |
 | `clip` | `clip` |
 | `split` | `left`, `right` |
+| `clips` | `clips` (ids, from `paste_clips`) |
 | `gap` | `gap` |
 | `count` | `count` |
 | `batch` | `outcomes` |

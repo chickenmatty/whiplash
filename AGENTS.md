@@ -57,7 +57,7 @@ enable GPUI's `runtime_shaders` feature in `crates/app/Cargo.toml`.
    `docs/control-protocol.md` and the tests in `crates/timeline/tests/json.rs`
    in sync. Add fields with `#[serde(default)]` so old project files still load.
 8. **Keyboard:** GPUI resolves key bindings before key-down listeners. Editor
-   shortcuts are scoped with `!ProjectSettings && !ProxyDialog`
+   shortcuts are scoped with `!ProjectSettings && !ProxyDialog && !ColorHex`
    (`EDITOR_CONTEXT` in `main.rs`); a new text-entry surface needs its own
    key context, added to that predicate.
 9. **Export reads originals, never proxies** (`media::export`), and stills go
@@ -96,8 +96,11 @@ enable GPUI's `runtime_shaders` feature in `crates/app/Cargo.toml`.
 ## Known gaps
 
 * Export renders from the original media in windows of a few clips: no per-clip
-  volume, speed, transitions or effects exist in the model yet, so none are
-  exported. The picture path is 8 bit 4:2:0, whatever the source bit depth.
+  volume, speed, transitions or effects other than colour correction exist in
+  the model yet. The picture path is 8 bit 4:2:0, whatever the source bit
+  depth, and colour correction is 8 bit too (a 33³ LUT in the export).
+* Adjustment layers grade each layer below them separately, not the
+  composite (the same wherever the top picture is opaque).
 * Several selected clips can't be moved or trimmed together yet.
 * An `import` over the socket can create up to three undo steps (track, media,
   clip).

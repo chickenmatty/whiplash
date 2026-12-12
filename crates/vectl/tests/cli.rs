@@ -171,6 +171,73 @@ fn offline_split_trim_separate_and_delete_gap() {
 }
 
 #[test]
+fn offline_use_proxies() {
+    let dir = tmpdir("useproxies");
+    let p = write_fixture(&dir);
+    let ps = p.to_str().unwrap();
+    ok_json(&vectl(&["-p", ps, "use-proxies", "off"]));
+    assert_eq!(read_project(&p)["use_proxies"], json!(false));
+    assert!(stdout(&vectl(&["-p", ps, "state", "--summary"])).contains("Proxies: off"));
+    ok_json(&vectl(&["-p", ps, "use-proxies", "on"]));
+    assert!(read_project(&p).get("use_proxies").is_none());
+    assert!(!vectl(&["-p", ps, "use-proxies", "maybe"]).status.success());
+}
+
+#[test]
+fn offline_color_and_adjustment_layers() {
+    let dir = tmpdir("color");
+    let p = write_fixture(&dir);
+    let ps = p.to_str().unwrap();
+    // Values merge with what is there; negative numbers need no `=`.
+    ok_json(&vectl(&["-p", ps, "color", "11", "--exposure", "0.5", "--saturation", "-0.25"]));
+    ok_json(&vectl(&["-p", ps, "color", "11", "--hue", "20", "--curve", "master=0:0.1,1:0.9"]));
+    let doc = read_project(&p);
+    let cc = &doc["tracks"][0]["clips"][0]["color"];
+    assert_eq!(cc, &json!({"exposure":0.5,"saturation":-0.25,"hue":20.0,
+        "curves":{"master":[{"x":0.0,"y":0.1},{"x":1.0,"y":0.9}]}}));
+    // The source grade lives on the media item.
+    ok_json(&vectl(&["-p", ps, "color", "2", "--media", "--lightness", "0.1"]));
+    let doc = read_project(&p);
+    let l = doc["media"][1]["color"]["lightness"].as_f64().unwrap();
+    assert!((l - 0.1).abs() < 1e-6, "{l}");
+    // Colour ranges: a preset, a custom one from a hex colour, then removal.
+    ok_json(&vectl(&["-p", ps, "color", "11", "--range", "blues:sat=-0.5", "--range", "#ff0000:hue=10,width=40"]));
+    let doc = read_project(&p);
+    assert_eq!(doc["tracks"][0]["clips"][0]["color"]["colors"],
+        json!([{"target":"blues","saturation":-0.5},{"target":{"hue":0.0,"width":40.0},"hue":10.0}]));
+    let summary = stdout(&vectl(&["-p", ps, "state", "--summary"]));
+    assert!(summary.contains("blues [sat -0.50]"), "{summary}");
+    ok_json(&vectl(&["-p", ps, "color", "11", "--range", "blues:off", "--range", "0:off"]));
+    assert!(read_project(&p)["tracks"][0]["clips"][0]["color"].get("colors").is_none());
+    let before = std::fs::read_to_string(&p).unwrap();
+    for bad in ["purples:sat=1", "reds:width=40", "#808080:sat=1", "reds:sat=2"] {
+        assert!(!vectl(&["-p", ps, "color", "11", "--range", bad]).status.success(), "{bad}");
+    }
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), before);
+    // --reset starts over; an identity grade disappears from the file.
+    ok_json(&vectl(&["-p", ps, "color", "11", "--reset"]));
+    assert!(read_project(&p)["tracks"][0]["clips"][0].get("color").is_none());
+    // Out of range values are refused and the file is untouched.
+    let before = std::fs::read_to_string(&p).unwrap();
+    let o = vectl(&["-p", ps, "color", "11", "--exposure", "9"]);
+    assert!(!o.status.success());
+    let o = vectl(&["-p", ps, "color", "11", "--curve", "purple=0:0,1:1"]);
+    assert!(!o.status.success());
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), before);
+    // An adjustment layer on a new top track, then graded.
+    let out = ok_json(&vectl(&["-p", ps, "adjust", "--start", "1s", "--duration", "15"]));
+    let clip = out["outcome"]["clip"].as_u64().unwrap();
+    ok_json(&vectl(&["-p", ps, "color", &clip.to_string(), "--saturation=-1"]));
+    let doc = read_project(&p);
+    assert_eq!(doc["tracks"][0]["name"], "Adjustment 1");
+    let adj = &doc["tracks"][0]["clips"][0];
+    assert_eq!((adj["kind"].as_str(), adj["start"].as_i64(), adj["duration"].as_i64()), (Some("adjustment"), Some(30), Some(15)));
+    assert_eq!(adj["color"], json!({"saturation":-1.0}));
+    let summary = stdout(&vectl(&["-p", ps, "state", "--summary"]));
+    assert!(summary.contains("adjst") && summary.contains("color saturation -1.00"), "{summary}");
+}
+
+#[test]
 fn offline_state_summary() {
     let dir = tmpdir("summary");
     let p = write_fixture(&dir);

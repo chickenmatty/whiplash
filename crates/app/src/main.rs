@@ -10,30 +10,35 @@
 //! * `preview`       — layered composite of all visible tracks at the playhead
 //! * `context_menu`  — right-click overlay menus
 //! * `settings_view` — Project Settings sheet (size, frame rate, encoding)
+//! * `color_panel`   — colour correction of the selected clip / source / adjustment layer
 //! * `proxies`       — proxy generation dialog/job and proxy-or-original resolution
 //! * `export`        — File ▸ Export…: background render of the timeline to a video file
+//! * `recent`        — File ▸ Recent Projects: stored list and submenu
 //! * `control`       — Unix-socket JSON control server
 //! * `images`        — `RenderImage` cache with GPU atlas eviction
 //! * `theme`         — colors and layout constants
 
+mod color_panel;
 mod context_menu;
 mod control;
 mod export;
 mod images;
 mod preview;
 mod proxies;
+mod recent;
 mod ruler;
 mod settings_view;
 mod state;
 mod theme;
 mod timeline_view;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
 use gpui::*;
 use timeline::protocol::socket_path;
 
+use crate::recent::{ClearRecent, OpenRecent};
 use crate::state::AppState;
 use crate::theme::{c, with_alpha};
 
@@ -63,17 +68,24 @@ actions!(
         Escape,
         ToggleCheckerboard,
         SelectAll,
+        CopyClips,
+        CutClips,
+        PasteClips,
         OpenProjectSettings,
         GenerateProxies,
         CancelProxyGeneration,
         Export,
         CancelExport,
+        ToggleColorPanel,
+        ToggleProxies,
+        AddAdjustmentLayer,
     ]
 );
 
-/// Editor shortcuts are disabled while the Project Settings sheet has focus
-/// (it needs digits, Backspace, Escape, … for its own fields).
-const EDITOR_CONTEXT: &str = "!ProjectSettings && !ProxyDialog";
+/// Editor shortcuts are disabled while a text field has focus (Project
+/// Settings, the proxy dialog, the Color panel's hex field): they need
+/// digits, Backspace, Escape, … for themselves.
+const EDITOR_CONTEXT: &str = "!ProjectSettings && !ProxyDialog && !ColorHex";
 
 fn key_bindings() -> Vec<KeyBinding> {
     vec![
@@ -89,6 +101,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("backspace", DeleteSelection, Some(EDITOR_CONTEXT)),
         KeyBinding::new("s", Split, Some(EDITOR_CONTEXT)),
         KeyBinding::new("cmd-k", Split, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-b", Split, Some(EDITOR_CONTEXT)),
         KeyBinding::new("cmd-=", ZoomIn, Some(EDITOR_CONTEXT)),
         KeyBinding::new("cmd-+", ZoomIn, Some(EDITOR_CONTEXT)),
         KeyBinding::new("cmd--", ZoomOut, Some(EDITOR_CONTEXT)),
@@ -103,11 +116,16 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("end", GoToEnd, Some(EDITOR_CONTEXT)),
         KeyBinding::new("escape", Escape, Some(EDITOR_CONTEXT)),
         KeyBinding::new("cmd-a", SelectAll, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-c", CopyClips, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-x", CutClips, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-v", PasteClips, Some(EDITOR_CONTEXT)),
         KeyBinding::new("cmd-,", OpenProjectSettings, None),
+        KeyBinding::new("cmd-shift-c", ToggleColorPanel, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-shift-a", AddAdjustmentLayer, Some(EDITOR_CONTEXT)),
     ]
 }
 
-fn menus() -> Vec<Menu> {
+fn menus(recent: &[PathBuf]) -> Vec<Menu> {
     vec![
         Menu {
             name: "Whiplash".into(),
@@ -123,6 +141,10 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Import…", Import),
                 MenuItem::separator(),
                 MenuItem::action("Open Project…", OpenProject),
+                MenuItem::submenu(Menu {
+                    name: "Recent Projects".into(),
+                    items: recent::menu_items(recent),
+                }),
                 MenuItem::action("Save Project", SaveProject),
                 MenuItem::action("Save Project As…", SaveProjectAs),
                 MenuItem::separator(),
@@ -130,6 +152,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Cancel Export", CancelExport),
                 MenuItem::separator(),
                 MenuItem::action("Generate Proxies…", GenerateProxies),
+                MenuItem::action("Toggle Proxies", ToggleProxies),
                 MenuItem::action("Cancel Proxy Generation", CancelProxyGeneration),
                 MenuItem::separator(),
                 MenuItem::action("Project Settings…", OpenProjectSettings),
@@ -140,6 +163,10 @@ fn menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("Undo", Undo),
                 MenuItem::action("Redo", Redo),
+                MenuItem::separator(),
+                MenuItem::action("Cut", CutClips),
+                MenuItem::action("Copy", CopyClips),
+                MenuItem::action("Paste at Playhead", PasteClips),
                 MenuItem::separator(),
                 MenuItem::action("Split at Playhead", Split),
                 MenuItem::action("Delete Selected Clips", DeleteSelection),
@@ -154,6 +181,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Zoom to Fit", ZoomToFit),
                 MenuItem::separator(),
                 MenuItem::action("Toggle Checkerboard", ToggleCheckerboard),
+                MenuItem::action("Color Panel", ToggleColorPanel),
             ],
         },
         Menu {
@@ -164,6 +192,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Go to End", GoToEnd),
                 MenuItem::separator(),
                 MenuItem::action("New Track", AddTrack),
+                MenuItem::action("Add Adjustment Layer", AddAdjustmentLayer),
             ],
         },
     ]
@@ -203,6 +232,12 @@ impl AppState {
             }
         })
         .detach();
+    }
+
+    fn open_recent(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.load_project(path, cx).is_err() && !path.exists() {
+            recent::remove(path, cx);
+        }
     }
 
     fn prompt_save(&mut self, force_dialog: bool, cx: &mut Context<Self>) {
@@ -249,6 +284,8 @@ impl AppState {
             format!("{:.1} px/s", self.pps)
         };
         let duration = tl.duration();
+        let tl_use_proxies = tl.use_proxies;
+        let has_proxies = tl.media.iter().any(|m| self.proxies.active(m).is_some());
         let (msg, msg_err) = match &self.message {
             Some(m) => (m.text.clone(), m.error),
             None => (String::new(), false),
@@ -337,6 +374,20 @@ impl AppState {
                     ),
             )
             .child(div().text_color(c(theme::TEXT_DIM)).child(zoom_label))
+            .when(has_proxies, |d| {
+                d.child(
+                    button("proxies", "Proxies".into(), tl_use_proxies).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseDownEvent, _, cx| this.toggle_proxies(cx)),
+                    ),
+                )
+            })
+            .child(
+                button("color", "Color".into(), self.color.open).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| this.toggle_color_panel(cx)),
+                ),
+            )
             .child(
                 button("checker", "Alpha grid".into(), self.checkerboard).on_mouse_down(
                     MouseButton::Left,
@@ -386,6 +437,7 @@ impl Render for AppState {
             window.request_animation_frame();
         }
         let preview = self.render_preview(window, cx);
+        let color_panel = color_panel::render_color_panel(self, window, cx);
         let toolbar = self.render_toolbar(cx);
         let timeline = self.render_timeline(window, cx);
         let menu = context_menu::render_context_menu(self, window, cx);
@@ -420,8 +472,13 @@ impl Render for AppState {
                     this.info("No export is running", cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &ToggleColorPanel, _, cx| this.toggle_color_panel(cx)))
+            .on_action(cx.listener(|this, _: &ToggleProxies, _, cx| this.toggle_proxies(cx)))
+            .on_action(cx.listener(|this, _: &AddAdjustmentLayer, _, cx| this.add_adjustment_layer(cx)))
             .on_action(cx.listener(|this, _: &Import, _, cx| this.prompt_import(cx)))
             .on_action(cx.listener(|this, _: &OpenProject, _, cx| this.prompt_open(cx)))
+            .on_action(cx.listener(|this, a: &OpenRecent, _, cx| this.open_recent(&a.path, cx)))
+            .on_action(cx.listener(|_, _: &ClearRecent, _, cx| recent::clear(cx)))
             .on_action(cx.listener(|this, _: &SaveProject, _, cx| this.prompt_save(false, cx)))
             .on_action(cx.listener(|this, _: &SaveProjectAs, _, cx| this.prompt_save(true, cx)))
             .on_action(cx.listener(|this, _: &Undo, _, cx| {
@@ -432,6 +489,11 @@ impl Render for AppState {
             }))
             .on_action(cx.listener(|this, _: &DeleteSelection, _, cx| this.delete_selected(cx)))
             .on_action(cx.listener(|this, _: &Split, _, cx| this.split_at_playhead(cx)))
+            .on_action(cx.listener(|this, _: &CopyClips, _, cx| {
+                this.copy_selected(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CutClips, _, cx| this.cut_selected(cx)))
+            .on_action(cx.listener(|this, _: &PasteClips, _, cx| this.paste_at_playhead(cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
                 this.zoom_by(1.5);
                 cx.notify();
@@ -468,6 +530,10 @@ impl Render for AppState {
             .on_action(cx.listener(|this, _: &Escape, _, cx| {
                 this.close_context_menu(cx);
                 this.cancel_drag(cx);
+                if this.color.picking {
+                    this.color.picking = false;
+                    cx.notify();
+                }
                 if this.selected_gap.take().is_some() {
                     cx.notify();
                 }
@@ -492,9 +558,24 @@ impl Render for AppState {
             .drag_over::<ExternalPaths>(|style, _, _, _| {
                 style.bg(with_alpha(c(theme::ACCENT), 0.12))
             })
-            .child(preview)
-            .child(toolbar)
-            .child(timeline)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .size_full()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(320.))
+                            .h_full()
+                            .child(preview)
+                            .child(toolbar)
+                            .child(timeline),
+                    )
+                    .children(color_panel),
+            )
             .children(menu)
             .children(settings)
             .children(proxy_dialog)
@@ -520,7 +601,7 @@ fn main() {
             media::kill_running_exports();
             cx.quit()
         });
-        cx.set_menus(menus());
+        recent::init(menus, cx);
 
         let bounds = Bounds::centered(None, size(px(1360.0), px(880.0)), cx);
         let handle = cx

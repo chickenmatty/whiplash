@@ -85,3 +85,38 @@ fn json_shapes_and_old_projects() {
     let back = Editor::from_json(&json).unwrap();
     assert_eq!(back.timeline().media[0].proxy, None);
 }
+
+#[test]
+fn use_proxies_toggle_keeps_proxies_attached() {
+    let mut f = fx(1);
+    f.tl.set_media_proxy(f.av, Some(proxy(960, 540))).unwrap();
+    assert!(f.tl.use_proxies, "on by default");
+    let mut ed = Editor::new(f.tl.clone());
+    ed.apply(&Command::SetUseProxies { enabled: false }).unwrap();
+    let tl = ed.timeline();
+    assert!(!tl.use_proxies);
+    assert_eq!(tl.media(f.av).unwrap().proxy, Some(proxy(960, 540)), "proxy stays attached");
+    tl.validate().unwrap();
+    // One undo step; turning it off twice changes nothing more.
+    let rev = ed.revision();
+    ed.apply(&Command::SetUseProxies { enabled: false }).unwrap();
+    assert_eq!(ed.revision(), rev);
+    assert!(ed.undo());
+    assert!(ed.timeline().use_proxies);
+}
+
+#[test]
+fn use_proxies_json() {
+    let c: Command = serde_json::from_value(serde_json::json!({"op":"set_use_proxies","enabled":false})).unwrap();
+    assert_eq!(c, Command::SetUseProxies { enabled: false });
+    // On is the default and isn't written; old projects load with it on.
+    let mut tl = fx(1).tl;
+    let v = serde_json::to_value(&tl).unwrap();
+    assert!(v.get("use_proxies").is_none());
+    let back: Timeline = serde_json::from_value(v).unwrap();
+    assert!(back.use_proxies);
+    tl.set_use_proxies(false);
+    let v = serde_json::to_value(&tl).unwrap();
+    assert_eq!(v["use_proxies"], serde_json::json!(false));
+    assert!(!serde_json::from_value::<Timeline>(v).unwrap().use_proxies);
+}
