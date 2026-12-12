@@ -1,5 +1,7 @@
 # Whiplash
 
+![Whiplash](assets/whiplash-16x9.png)
+
 Whiplash is a minimal desktop video editor written in Rust with [GPUI](https://gpui.rs).
 It has a frame-accurate multi-track timeline, linked audio/video clips,
 transparent image overlays, gap management, colour correction (per clip, per
